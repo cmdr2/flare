@@ -10,7 +10,7 @@ Tauri v2 runtime that serves the Flare folder (`~/flare` on Windows, `Documents/
   - `src/window_helper.js` — injects `flare://` link interception into every window
   - `src/permission_page.html` — built-in Android storage permission prompt
   - `gen/android/` — generated Android project (`FlareWebActivity`, manifest permissions)
-- `flare/` — the **starter folder**: `apps/` and `lib/`. Missing starter files are copied into the Flare root on startup; the runtime-owned `lib/flare/fs.js` is refreshed by runtime version. User files are never deleted.
+- `flare/` — the **starter folder**: `apps/` and `libs/`. Missing starter files are copied into the Flare root on startup; the runtime-owned `lib/flare/fs.js` is refreshed by runtime version. User files are never deleted.
 
 In the Flare root (and in URLs):
 
