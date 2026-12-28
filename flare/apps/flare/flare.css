@@ -48,6 +48,7 @@ h1 {
 }
 
 .refresh-button,
+.update-button,
 .app-button {
   border-radius: 0.5rem;
   border: 1px solid #3c3c3c;
@@ -57,9 +58,14 @@ h1 {
   cursor: pointer;
 }
 
-.refresh-button {
+.refresh-button,
+.update-button {
   padding: 0.45rem 0.8rem;
   white-space: nowrap;
+}
+
+.refresh-button {
+  margin-top: 0.65rem;
 }
 
 .app-button {
@@ -68,7 +74,8 @@ h1 {
 }
 
 .app-button:hover:not(:disabled),
-.refresh-button:hover {
+.refresh-button:hover,
+.update-button:hover:not(:disabled) {
   border-color: #ff8a2a;
 }
 
@@ -79,7 +86,8 @@ h1 {
   font-weight: 600;
 }
 
-.app-button:disabled {
+.app-button:disabled,
+.update-button:disabled {
   opacity: 0.55;
   cursor: default;
 }

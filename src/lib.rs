@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod fs;
+mod http;
 mod platform;
 mod shortcuts;
 
@@ -527,11 +528,15 @@ fn handle_flare_protocol(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let http_client = http::HttpClient::new().expect("failed to initialize HTTP client");
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(FlareRoot::new())
         .manage(PendingUrls(Mutex::new(Vec::new())))
         .manage(WindowRoutes::default())
+        .manage(http_client)
         .invoke_handler(tauri::generate_handler![
             fs::flare_fs_read,
             fs::flare_fs_write,
@@ -553,6 +558,7 @@ pub fn run() {
             flare_storage_status,
             flare_request_storage_permission,
             flare_take_pending_urls,
+            http::flare_http_request,
         ]);
 
     // Android intents are delivered natively through `FlareBridge` instead of

@@ -279,7 +279,9 @@ export class FlareFS {
         if (typeof data === 'string') {
             bytes = encodeString(data, encoding ?? 'utf8');
         } else {
-            bytes = toUint8Array(data, path).slice();
+            // Copy into a plain Uint8Array: Buffer polyfills define toJSON(),
+            // which would otherwise change the Android IPC JSON payload shape.
+            bytes = new Uint8Array(toUint8Array(data, path));
         }
         const headers = {
             'x-flare-path': encodeURIComponent(path)

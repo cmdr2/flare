@@ -14,8 +14,9 @@
       <div>
         <h1>Flare</h1>
         <p class="subtitle">Install apps as shortcuts on your desktop or home screen. Each shortcut opens that app directly.</p>
+        <button type="button" class="refresh-button" id="refresh-button">Refresh</button>
       </div>
-      <button type="button" class="refresh-button" id="refresh-button">Refresh</button>
+      <button type="button" class="update-button" id="update-apps-button">Update Apps</button>
     </header>
 
     <section id="status-bar" class="status-bar" role="status" aria-live="polite"></section>
@@ -23,6 +24,8 @@
     <ul id="app-list" class="app-list" aria-label="Installed Flare apps"></ul>
   </main>
 
+  <script src="/libs/isomorphic-git/index.umd.min.js"></script>
+  <script src="/libs/isomorphic-git/http.js"></script>
   <script type="module" src="/apps/flare/flare.js"></script>
 </body>
 </html>

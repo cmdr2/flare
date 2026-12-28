@@ -447,9 +447,19 @@ pub async fn flare_fs_write(
     let data: Vec<u8> = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
         tauri::ipc::InvokeBody::Json(value) => {
-            serde_json::from_value(value.clone()).map_err(|_| {
-                FsError::new("EINVAL", "expected binary write payload", Some(&path))
-            })?
+            if let Ok(bytes) = serde_json::from_value::<Vec<u8>>(value.clone()) {
+                bytes
+            } else if let Some(data) = value.get("data") {
+                serde_json::from_value::<Vec<u8>>(data.clone()).map_err(|_| {
+                    FsError::new("EINVAL", "expected binary write payload", Some(&path))
+                })?
+            } else {
+                return Err(FsError::new(
+                    "EINVAL",
+                    "expected binary write payload",
+                    Some(&path),
+                ));
+            }
         }
     };
 
