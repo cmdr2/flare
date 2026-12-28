@@ -1,1 +1,72 @@
-# flare
+# Flare Local Web Runtime
+
+Tauri v2 runtime that serves the Flare folder (`~/flare` on Windows, `Documents/flare` on Android) to native WebView windows via the `flare://` URL scheme and the internal `flare` protocol (`http://flare.localhost/...`).
+
+## Layout
+
+- `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `icons/`, `src/` — the Tauri runtime project at the repo root
+  - `src/fs.rs` — path sandbox (`FlareRoot::resolve`) and `flare_fs_*` commands
+  - `src/platform.rs` — starter seeding + Android storage permission helpers
+  - `src/window_helper.js` — injects `flare://` link interception into every window
+  - `src/permission_page.html` — built-in Android storage permission prompt
+  - `gen/android/` — generated Android project (`FlareWebActivity`, manifest permissions)
+- `flare/` — the **starter folder**: `apps/` and `lib/`. Missing starter files are copied into the Flare root on startup; the runtime-owned `lib/flare/fs.js` is refreshed by runtime version. User files are never deleted.
+
+In the Flare root (and in URLs):
+
+- `/apps/<app>/` — web apps (e.g. `/apps/carbon/`, `/apps/explorer/`)
+- `/lib/...` — shared libraries (e.g. `/lib/flare/fs.js`, `/lib/codemirror.js`)
+- `/home/...` — user data
+
+## Windows
+
+```bash
+npm install
+npm run dev      # or: npm run build
+```
+
+- Deep links: `flare://apps/carbon/` (or shorthand `flare://carbon/`).
+- Every `flare://` launch, in-app `flare://` link, or `window.open` opens a **new independent window**; launching an app multiple times creates multiple windows.
+- A single running process handles all windows; subsequent launches are forwarded by `tauri-plugin-single-instance`.
+- Launching with no URL opens the **Flare** app (`/apps/flare/`), which lists apps and manages shortcuts.
+
+## Android
+
+The Android project lives in `gen/android` with:
+
+- `MANAGE_EXTERNAL_STORAGE` permission in `AndroidManifest.xml`
+- `flare://` intent filter on `MainActivity`
+- `FlareWebActivity` (`launchMode="standard"`, `documentLaunchMode="always"`) used for every Flare window so multiple instances per app are allowed
+
+```bash
+npm run android:dev     # or: npm run android:build
+```
+
+On first launch without All Files Access, a built-in permission page opens `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`; pending deep links (or Explorer if none) open once access is granted.
+
+## App shortcuts
+
+The Flare app (`/apps/flare/`) installs apps as launchers:
+
+- **Windows:** creates `.lnk` shortcuts on the Desktop and in the Start Menu pointing at `flare.exe` with argument `flare://apps/<app>/`, using an `.ico` generated from the app's icon. An index of installed shortcuts lives in `/home/.flare/shortcuts.json`.
+- **Android:** publishes a `ShortcutManager` dynamic shortcut and requests a home screen pin (API 26+); installed state is read back from dynamic + pinned shortcuts.
+- Optional app metadata comes from `/apps/<app>/app.json` (`name`, `description`, `icon`); otherwise the folder name and `icon.svg`/`icon.png` are used.
+- Commands: `flare_apps_list`, `flare_shortcuts_list`, `flare_shortcuts_install`, `flare_shortcuts_uninstall`, with helpers in `/lib/flare/shortcuts.js`.
+
+## File System API
+
+Apps import the module from the Flare folder:
+
+```js
+import { fs, FlareFS } from '/lib/flare/fs.js';
+
+const text = await fs.promises.readFile('/home/notes.txt', { encoding: 'utf8' });
+await fs.promises.writeFile('/home/notes.txt', 'hello');
+const entries = await fs.promises.readdir('/lib', { withFileTypes: true });
+```
+
+- Promise-based API: `readFile`, `writeFile`, `unlink`, `rename`, `cp`, `mkdir`, `rmdir`, `readdir`, `stat`, `chmod`; `fs.promises === fs`.
+- Backed by real files under the Flare root through Tauri commands; no IndexedDB and no browser fallback.
+- Virtual `/` is the Flare folder, so `/apps`, `/lib` and `/home` are all accessible through the API and over HTTP.
+- Paths containing `..`, drive/UNC prefixes, or symlink components are rejected (`EACCES` / `EPERM`). Root deletion/mutation is blocked with `EACCES`.
+- Errors are `Error` objects with Node-compatible `.code` and optional `.path`.

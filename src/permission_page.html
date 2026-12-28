@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flare - Storage Permission</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #1e1e1e; color: #e6e6e6;
+    }
+    main { width: min(34rem, 90vw); padding: 1.5rem; }
+    h1 { font-size: 1.4rem; margin: 0 0 0.5rem; }
+    p { color: #bdbdbd; line-height: 1.45; margin: 0 0 1rem; }
+    button {
+      padding: 0.7rem 1.1rem; border-radius: 0.5rem; border: none;
+      background: #ff8a2a; color: #1e1e1e; font-weight: 600; font-size: 1rem; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Storage permission required</h1>
+    <p>Flare needs “All files access” to read and write your Flare folder.</p>
+    <button type="button" id="grant">Grant storage access</button>
+  </main>
+  <script>
+    (function () {
+      var granting = false;
+
+      function invoke(cmd, args) {
+        var core = window.__TAURI__ && window.__TAURI__.core;
+        if (!core || typeof core.invoke !== 'function') {
+          return Promise.reject(new Error('Tauri IPC unavailable'));
+        }
+        return core.invoke(cmd, args);
+      }
+
+      document.getElementById('grant').addEventListener('click', function () {
+        granting = true;
+        invoke('flare_request_storage_permission').catch(function () {});
+      });
+
+      async function check() {
+        var granted = false;
+        try {
+          granted = await invoke('flare_storage_status');
+        } catch (_err) {
+          return;
+        }
+        if (!granted) {
+          return;
+        }
+        var pending = [];
+        try {
+          pending = await invoke('flare_take_pending_urls');
+        } catch (_err) {
+          pending = [];
+        }
+        if (!Array.isArray(pending) || pending.length === 0) {
+          pending = ['flare://apps/flare/'];
+        }
+        for (var i = 0; i < pending.length; i += 1) {
+          try {
+            await invoke('flare_open_window', { url: pending[i] });
+          } catch (_err) {
+            // continue opening remaining windows
+          }
+        }
+        try {
+          await invoke('flare_close_window');
+        } catch (_err) {
+          // window stays open if closing is not permitted; avoid re-opening
+          setInterval(function () {}, 60000);
+        }
+      }
+
+      window.addEventListener('focus', function () { void check(); });
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { void check(); }
+      });
+      setInterval(function () { void check(); }, 1000);
+      void check();
+      void granting;
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1e1e1e">
+  <link rel="icon" href="/apps/flare/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/apps/flare/flare.css">
+  <title>Flare</title>
+</head>
+<body>
+  <main class="flare-app">
+    <header class="flare-header">
+      <div>
+        <h1>Flare</h1>
+        <p class="subtitle">Install apps as shortcuts on your desktop or home screen. Each shortcut opens that app directly.</p>
+      </div>
+      <button type="button" class="refresh-button" id="refresh-button">Refresh</button>
+    </header>
+
+    <section id="status-bar" class="status-bar" role="status" aria-live="polite"></section>
+
+    <ul id="app-list" class="app-list" aria-label="Installed Flare apps"></ul>
+  </main>
+
+  <script type="module" src="/apps/flare/flare.js"></script>
+</body>
+</html>

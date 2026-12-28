@@ -1,0 +1,146 @@
+:root {
+  color-scheme: dark light;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: #1e1e1e;
+  color: #e6e6e6;
+}
+
+.flare-app {
+  width: min(52rem, 94vw);
+  margin: 0 auto;
+  padding: 1.5rem 0 2rem;
+}
+
+.flare-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.6rem;
+}
+
+.subtitle {
+  margin: 0;
+  color: #a8a8a8;
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+
+.status-bar {
+  min-height: 1.3rem;
+  margin: 0 0 0.75rem;
+  color: #ffb46b;
+  font-size: 0.9rem;
+}
+
+.status-bar:empty {
+  display: none;
+}
+
+.refresh-button,
+.app-button {
+  border-radius: 0.5rem;
+  border: 1px solid #3c3c3c;
+  background: #262626;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.refresh-button {
+  padding: 0.45rem 0.8rem;
+  white-space: nowrap;
+}
+
+.app-button {
+  padding: 0.45rem 0.75rem;
+  font-size: 0.88rem;
+}
+
+.app-button:hover:not(:disabled),
+.refresh-button:hover {
+  border-color: #ff8a2a;
+}
+
+.app-button.primary {
+  background: #ff8a2a;
+  border-color: #ff8a2a;
+  color: #1e1e1e;
+  font-weight: 600;
+}
+
+.app-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.app-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.app-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #383838;
+  border-radius: 0.7rem;
+  background: #252525;
+}
+
+.app-icon {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.6rem;
+  flex: none;
+  object-fit: cover;
+  background: #1a1a1a;
+}
+
+.app-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.app-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-description {
+  color: #a8a8a8;
+  font-size: 0.85rem;
+  margin-top: 0.15rem;
+  overflow-wrap: anywhere;
+}
+
+.app-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex: none;
+  margin-top: 0.65rem;
+  justify-content: flex-start;
+}
+
+.empty-state {
+  color: #a8a8a8;
+  padding: 1rem 0;
+}
+
+
