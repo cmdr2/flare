@@ -14,8 +14,11 @@ class MainActivity : FlareHostActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         FlareWindows.attachMain(this)
         val launchUrl = FlareIntents.targetUrl(intent)
+        // Stash before super.onCreate(): the Rust runtime starts inside that
+        // call and needs the launch URL without waiting on a timeout.
+        FlareBridge.stashLaunchUrl(launchUrl)
         super.onCreate(savedInstanceState)
-        FlareBridge.openUrl(launchUrl)
+        FlareBridge.deliverLaunchUrl(launchUrl)
     }
 
     override fun onNewIntent(intent: Intent) {

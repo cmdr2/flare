@@ -7,7 +7,7 @@
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::JNIEnv;
 use tauri::AppHandle;
 
@@ -36,16 +36,68 @@ fn bridge() -> &'static Bridge {
     })
 }
 
-/// Called once from `setup()` on the Tauri thread. Waits briefly for the launch
-/// URL pushed by `MainActivity.onCreate`, installs the app handle and returns
-/// any queued URLs.
+/// Reads the launch URL that `MainActivity.onCreate` stashed before calling
+/// `super.onCreate()`. Rust `setup()` runs inside that `super` call, so the URL
+/// has to be pulled rather than waited for.
+fn take_stashed_launch_url() -> Option<String> {
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm() as *mut jni::sys::JavaVM) }.ok()?;
+    let mut guard = vm.attach_current_thread().ok()?;
+    let env: &mut JNIEnv<'_> = &mut guard;
+    let context = unsafe { JObject::from_raw(ctx.context() as jni::sys::jobject) };
+    let result = (|| -> Result<Option<String>, jni::errors::Error> {
+        // Resolve through the app's class loader: setup may run on a native
+        // thread whose FindClass only sees the boot classpath.
+        let loader = env
+            .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let class_name = env.new_string("com.flare.runtime.FlareBridge")?;
+        let class_obj = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&JObject::from(class_name))],
+            )?
+            .l()?;
+        let class: GlobalRef = env.new_global_ref(class_obj)?;
+        let value = env.call_static_method(&class, "takeLaunchUrl", "()Ljava/lang/String;", &[])?;
+        let obj = value.l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let url: String = env.get_string(&JString::from(obj))?.into();
+        Ok(Some(url))
+    })();
+    match result {
+        Ok(url) => url,
+        Err(err) => {
+            if matches!(err, jni::errors::Error::JavaException) {
+                let _ = env.exception_clear();
+            }
+            eprintln!("[flare] android: takeLaunchUrl failed: {err}");
+            None
+        }
+    }
+}
+
+/// Called once from `setup()` on the Tauri thread. Picks up the launch URL
+/// stashed by `MainActivity.onCreate` (or waits briefly for `openUrl` if none
+/// was stashed), installs the app handle and returns any queued URLs.
 pub fn install(app: &AppHandle) -> Vec<String> {
+    let stashed = take_stashed_launch_url();
     let bridge = bridge();
     let mut state = bridge.state.lock().unwrap();
+    if let Some(url) = stashed {
+        if !state.launch_seen {
+            state.launch_seen = true;
+            state.pending.push(url);
+        }
+    }
     if !state.launch_seen {
         let (guard, timeout) = bridge
             .cv
-            .wait_timeout(state, Duration::from_millis(2000))
+            .wait_timeout(state, Duration::from_millis(500))
             .unwrap();
         state = guard;
         if timeout.timed_out() && !state.launch_seen {
