@@ -1,4 +1,4 @@
-import { fs } from '/lib/flare/fs.js';
+import { fs } from '/libs/flare/fs.js';
 
 const EXPLORER_CONFIG_DIR = '/home/.explorer';
 const EXPLORER_CONFIG_PATH = EXPLORER_CONFIG_DIR + '/config.json';
@@ -8,7 +8,7 @@ const SIDEBAR_PLACES = [
   { label: 'Root', path: '/', icon: 'fa-hard-drive' },
   { label: 'Home', path: '/home', icon: 'fa-house' },
   { label: 'Apps', path: '/apps', icon: 'fa-table-cells-large' },
-  { label: 'Libraries', path: '/lib', icon: 'fa-book' }
+  { label: 'Libraries', path: '/libs', icon: 'fa-book' }
 ];
 
 const state = {

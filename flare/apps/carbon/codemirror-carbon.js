@@ -8,7 +8,7 @@ import {
   moveLineUp,
   openSearchPanel,
   tags
-} from '/lib/codemirror.js';
+} from '/libs/codemirror.js';
 
 export const DEFAULT_CARBON_LANGUAGE = DEFAULT_LANGUAGE_ID;
 

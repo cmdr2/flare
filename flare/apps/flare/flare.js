@@ -3,7 +3,7 @@ import {
   listApps,
   listShortcuts,
   uninstallShortcut
-} from '/lib/flare/shortcuts.js';
+} from '/libs/flare/shortcuts.js';
 
 const appList = document.getElementById('app-list');
 const statusBar = document.getElementById('status-bar');

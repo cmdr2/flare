@@ -1,4 +1,4 @@
-import { fs } from "/lib/flare/fs.js";
+import { fs } from "/libs/flare/fs.js";
 
 // ---------------- Filesystem layout ----------------
 // /home/.stopwatch/runs/<run_guid>.json

@@ -1,12 +1,12 @@
-import { fs as sharedFs, FlareFS } from '/lib/flare/fs.js';
+import { fs as sharedFs, FlareFS } from '/libs/flare/fs.js';
 
 const SYNC_ORIGIN = window.location.origin;
 const SYNC_SOURCE = 'flare-sync';
 const SYNC_URL = '/apps/sync/index.html';
 const IFRAME_TIMEOUT_MS = 5000;
 const FONT_AWESOME_STYLES = [
-    '/lib/fontawesome/css/fontawesome.min.css',
-    '/lib/fontawesome/css/solid.min.css'
+    '/libs/fontawesome/css/fontawesome.min.css',
+    '/libs/fontawesome/css/solid.min.css'
 ];
 const DIRTY_EXCLUDED_PATHS = new Set([
     '/home/.aws/credentials',

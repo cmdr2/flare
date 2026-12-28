@@ -1,4 +1,4 @@
-import { fs } from '/lib/flare/fs.js';
+import { fs } from '/libs/flare/fs.js';
 import {
   CARBON_LANGUAGE_OPTIONS,
   DEFAULT_CARBON_LANGUAGE,

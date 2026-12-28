@@ -2,10 +2,10 @@ use crate::fs::FlareRoot;
 use include_dir::{include_dir, Dir};
 
 static STARTER_APPS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/flare/apps");
-static STARTER_LIB: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/flare/libs");
+static STARTER_LIBS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/flare/libs");
 const STARTER_FS_JS: &[u8] = include_bytes!("../flare/libs/flare/fs.js");
 
-const RUNTIME_VERSION_MARKER: &str = "/lib/flare/.flare-version";
+const RUNTIME_VERSION_MARKER: &str = "/libs/flare/.flare-version";
 const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn write_file(root: &FlareRoot, virtual_path: &str, bytes: &[u8], overwrite: bool) {
@@ -82,10 +82,10 @@ pub fn seed_runtime_files(root: &FlareRoot) {
 
     // Copy starter apps/libs; on a runtime version change, refresh starter files.
     seed_tree(root, &STARTER_APPS, "/apps", version_changed);
-    seed_tree(root, &STARTER_LIB, "/lib", version_changed);
+    seed_tree(root, &STARTER_LIBS, "/libs", version_changed);
 
     if version_changed {
-        write_file(root, "/lib/flare/fs.js", STARTER_FS_JS, true);
+        write_file(root, "/libs/flare/fs.js", STARTER_FS_JS, true);
         write_file(root, RUNTIME_VERSION_MARKER, RUNTIME_VERSION.as_bytes(), true);
     }
 }

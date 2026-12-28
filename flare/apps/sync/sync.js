@@ -1,4 +1,4 @@
-import { fs } from '/lib/flare/fs.js';
+import { fs } from '/libs/flare/fs.js';
 
 export const SYNC_SOURCE = 'flare-sync';
 export const CREDENTIALS_PATH = '/home/.aws/credentials';
@@ -9,8 +9,8 @@ const MD5_HEX_LENGTH = 32;
 const MAX_SYNC_LOG_ENTRIES = 100;
 const SYNC_LOG_PREFIX = '[sync]';
 
-const AWS_SDK_URL = '/lib/aws-sdk.min.js';
-const SPARK_MD5_URL = '/lib/spark-md5.min.js';
+const AWS_SDK_URL = '/libs/aws-sdk.min.js';
+const SPARK_MD5_URL = '/libs/spark-md5.min.js';
 
 let awsSdkPromise = null;
 let sparkMd5Promise = null;
