@@ -35,8 +35,11 @@ npm run dev      # or: npm run build
 The Android project lives in `gen/android` with:
 
 - `MANAGE_EXTERNAL_STORAGE` permission in `AndroidManifest.xml`
-- `flare://` intent filter on `MainActivity`
-- `FlareWebActivity` (`launchMode="standard"`, `documentLaunchMode="always"`) used for every Flare window so multiple instances per app are allowed
+- `flare://` intent filter on `MainActivity`, which handles the launcher icon and deep links
+- Native intent handling: `MainActivity` forwards the launch URL to Rust through `FlareBridge` (no deep-link plugin on Android), so launches never race the webview/plugin startup
+- The first Flare window is hosted by `MainActivity` itself (no empty trampoline task); additional windows use `FlareWebActivity` (`launchMode="standard"`, `documentLaunchMode="always"`), one task per window
+- Opening an app that already has a window brings its task to the front instead of creating a duplicate; closing a window finishes its activity so no blank task is left in recents
+- Launcher taps (`MainActivity` re-launch) open/focus the Flare app window
 
 ```bash
 npm run android:dev     # or: npm run android:build

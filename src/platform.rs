@@ -91,7 +91,8 @@ pub fn seed_runtime_files(root: &FlareRoot) {
 }
 
 // ---------------------------------------------------------------------------
-// Storage access (Android "All files access", no-op elsewhere)
+// Storage access (Android "All files access", no-op elsewhere) and Android
+// window/activity helpers.
 // ---------------------------------------------------------------------------
 
 #[cfg(not(target_os = "android"))]
@@ -103,9 +104,11 @@ pub fn storage_granted() -> bool {
 pub fn request_storage_permission() {}
 
 #[cfg(target_os = "android")]
-mod android_storage {
+mod android {
     use jni::objects::{GlobalRef, JObject, JString, JValue};
     use jni::JavaVM;
+
+    const FLARE_WINDOWS_CLASS: &str = "com.flare.runtime.FlareWindows";
 
     fn with_env<R>(
         callback: impl for<'a, 'local> FnOnce(
@@ -149,6 +152,43 @@ mod android_storage {
         env.new_global_ref(class_obj)
     }
 
+    fn call_windows_void(name: &str, sig: &str) {
+        let _ = with_env(|env, context| {
+            let class = load_class(env, context, FLARE_WINDOWS_CLASS)?;
+            env.call_static_method(&class, name, sig, &[])?;
+            Ok(())
+        });
+    }
+
+    fn call_windows_void_arg(name: &str, sig: &str, value: &str) {
+        let _ = with_env(|env, context| {
+            let class = load_class(env, context, FLARE_WINDOWS_CLASS)?;
+            let value = env.new_string(value)?;
+            env.call_static_method(
+                &class,
+                name,
+                sig,
+                &[JValue::Object(&JObject::from(value))],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn call_windows_bool_arg(name: &str, sig: &str, value: &str) -> bool {
+        with_env(|env, context| {
+            let class = load_class(env, context, FLARE_WINDOWS_CLASS)?;
+            let value = env.new_string(value)?;
+            let result = env.call_static_method(
+                &class,
+                name,
+                sig,
+                &[JValue::Object(&JObject::from(value))],
+            )?;
+            result.z()
+        })
+        .unwrap_or(false)
+    }
+
     pub fn storage_granted() -> bool {
         with_env(|env, context| {
             let environment = load_class(env, context, "android.os.Environment")?;
@@ -159,23 +199,55 @@ mod android_storage {
         .unwrap_or(false)
     }
 
-    pub fn bring_app_to_front(app_id: &str) -> bool {
-        let id = app_id.to_string();
+    pub fn claim_main_activity() -> bool {
         with_env(|env, context| {
-            let class = load_class(env, context, "com.flare.runtime.FlareWindows")?;
-            let app = env.new_string(&id)?;
+            let class = load_class(env, context, FLARE_WINDOWS_CLASS)?;
+            let result = env.call_static_method(&class, "claimMain", "()Z", &[])?;
+            Ok(result.z()?)
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn release_main_activity() {
+        call_windows_void("releaseMain", "()V");
+    }
+
+    pub fn bind_main_activity(label: &str) {
+        call_windows_void_arg("bindMain", "(Ljava/lang/String;)V", label);
+    }
+
+    pub fn expect_window(label: &str) {
+        call_windows_void_arg("expect", "(Ljava/lang/String;)V", label);
+    }
+
+    pub fn cancel_expect_window(label: &str) {
+        call_windows_void_arg("cancelExpect", "(Ljava/lang/String;)V", label);
+    }
+
+    pub fn bring_app_to_front(label: &str) -> bool {
+        with_env(|env, context| {
+            let class = load_class(env, context, FLARE_WINDOWS_CLASS)?;
+            let label = env.new_string(label)?;
             let result = env.call_static_method(
                 &class,
                 "bringToFront",
                 "(Landroid/content/Context;Ljava/lang/String;)Z",
                 &[
                     JValue::Object(context),
-                    JValue::Object(&JObject::from(app)),
+                    JValue::Object(&JObject::from(label)),
                 ],
             )?;
             result.z()
         })
         .unwrap_or(false)
+    }
+
+    pub fn finish_window(label: &str) -> bool {
+        call_windows_bool_arg("finishWindow", "(Ljava/lang/String;)Z", label)
+    }
+
+    pub fn finish_main_if_unclaimed() {
+        call_windows_void("finishMainIfUnclaimed", "()V");
     }
 
     pub fn request_storage_permission() {
@@ -231,15 +303,50 @@ mod android_storage {
 
 #[cfg(target_os = "android")]
 pub fn storage_granted() -> bool {
-    android_storage::storage_granted()
+    android::storage_granted()
 }
 
 #[cfg(target_os = "android")]
 pub fn request_storage_permission() {
-    android_storage::request_storage_permission()
+    android::request_storage_permission()
 }
 
 #[cfg(target_os = "android")]
-pub fn bring_app_to_front(app_id: &str) -> bool {
-    android_storage::bring_app_to_front(app_id)
+pub fn claim_main_activity() -> bool {
+    android::claim_main_activity()
+}
+
+#[cfg(target_os = "android")]
+pub fn release_main_activity() {
+    android::release_main_activity()
+}
+
+#[cfg(target_os = "android")]
+pub fn bind_main_activity(label: &str) {
+    android::bind_main_activity(label)
+}
+
+#[cfg(target_os = "android")]
+pub fn expect_window(label: &str) {
+    android::expect_window(label)
+}
+
+#[cfg(target_os = "android")]
+pub fn cancel_expect_window(label: &str) {
+    android::cancel_expect_window(label)
+}
+
+#[cfg(target_os = "android")]
+pub fn bring_app_to_front(label: &str) -> bool {
+    android::bring_app_to_front(label)
+}
+
+#[cfg(target_os = "android")]
+pub fn finish_window(label: &str) -> bool {
+    android::finish_window(label)
+}
+
+#[cfg(target_os = "android")]
+pub fn finish_main_if_unclaimed() {
+    android::finish_main_if_unclaimed()
 }

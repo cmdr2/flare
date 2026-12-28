@@ -1,16 +1,23 @@
+#[cfg(target_os = "android")]
+mod android;
 mod fs;
 mod platform;
 mod shortcuts;
 
 use fs::{FlareRoot, FsError};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_deep_link::DeepLinkExt;
 use url::Url;
 
 static WINDOW_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "android")]
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
 
 const HELPER_SCRIPT: &str = include_str!("window_helper.js");
 const PERMISSION_PAGE: &str = include_str!("permission_page.html");
@@ -21,6 +28,52 @@ const PERMISSION_URL: &str = "http://flare.localhost/_flare/permission";
 
 pub struct PendingUrls(pub Mutex<Vec<String>>);
 
+/// Routes (apps / the permission page) map to the window currently showing
+/// them, so repeated opens focus the existing window instead of duplicating it.
+#[derive(Default)]
+struct WindowRoutes {
+    inner: Mutex<WindowRoutesInner>,
+}
+
+#[derive(Default)]
+struct WindowRoutesInner {
+    by_route: HashMap<String, String>,
+    by_label: HashMap<String, String>,
+}
+
+impl WindowRoutes {
+    fn register(&self, route: Option<String>, label: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(route) = route {
+            inner.by_route.insert(route.clone(), label.to_string());
+            inner.by_label.insert(label.to_string(), route);
+        }
+    }
+
+    /// Returns the label of the live window showing `route`, pruning stale entries.
+    #[cfg(target_os = "android")]
+    fn live_label(&self, app: &AppHandle, route: &str) -> Option<String> {
+        let mut inner = self.inner.lock().unwrap();
+        let label = inner.by_route.get(route).cloned()?;
+        if app.get_webview_window(&label).is_some() {
+            Some(label)
+        } else {
+            inner.by_route.remove(route);
+            inner.by_label.remove(&label);
+            None
+        }
+    }
+
+    fn remove_label(&self, label: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(route) = inner.by_label.remove(label) {
+            if inner.by_route.get(&route).map(String::as_str) == Some(label) {
+                inner.by_route.remove(&route);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Window creation & routing
 // ---------------------------------------------------------------------------
@@ -29,16 +82,24 @@ fn next_window_label() -> String {
     format!("flare-win-{}", WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst))
 }
 
-fn create_flare_window(app: &AppHandle, url: WebviewUrl) -> Result<(), String> {
+fn create_flare_window(
+    app: &AppHandle,
+    url: WebviewUrl,
+    route: Option<String>,
+) -> Result<(), String> {
     let label = next_window_label();
 
     let mut title = "Flare".to_string();
+    #[cfg(desktop)]
     let mut app_info: Option<shortcuts::AppInfo> = None;
     if let WebviewUrl::External(ref parsed) = url {
         let root = app.state::<FlareRoot>();
         if let Some(info) = shortcuts::app_identity_for_path(root.inner(), parsed.path()) {
             title = info.name.clone();
-            app_info = Some(info);
+            #[cfg(desktop)]
+            {
+                app_info = Some(info);
+            }
         }
     }
 
@@ -70,26 +131,53 @@ fn create_flare_window(app: &AppHandle, url: WebviewUrl) -> Result<(), String> {
         })
     };
 
+    // On Android the first window is hosted by MainActivity so that tapping the
+    // launcher or a shortcut never leaves an empty task behind. Every later
+    // window gets its own FlareWebActivity task.
     #[cfg(target_os = "android")]
-    let builder = builder.activity_name("FlareWebActivity");
+    let attached_to_main = platform::claim_main_activity();
+    #[cfg(target_os = "android")]
+    if !attached_to_main {
+        platform::expect_window(&label);
+        builder = builder.activity_name("FlareWebActivity");
+    }
 
-    let window = builder.build().map_err(|err| err.to_string())?;
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(err) => {
+            #[cfg(target_os = "android")]
+            if attached_to_main {
+                platform::release_main_activity();
+            } else {
+                platform::cancel_expect_window(&label);
+            }
+            return Err(err.to_string());
+        }
+    };
+
+    #[cfg(target_os = "android")]
+    if attached_to_main {
+        platform::bind_main_activity(&label);
+    }
 
     #[cfg(windows)]
     if let Some(info) = &app_info {
         shortcuts::apply_window_identity(&window, info);
     }
+    let _ = window;
+
+    app.state::<WindowRoutes>().register(route, &label);
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_default_app_window(app: &AppHandle) -> Result<(), String> {
     open_flare_window(app, DEFAULT_APP_URL)
 }
 
 #[cfg(target_os = "android")]
 fn open_permission_window(app: &AppHandle) -> Result<(), String> {
-    let url = Url::parse(PERMISSION_URL).map_err(|err| err.to_string())?;
-    create_flare_window(app, WebviewUrl::External(url))
+    open_flare_window(app, PERMISSION_URL)
 }
 
 /// Parses a `flare://` or internal `http://flare.localhost/...` URL into the
@@ -157,25 +245,54 @@ fn parse_flare_target(app: &AppHandle, raw: &str) -> Result<Url, String> {
     Ok(internal)
 }
 
-#[cfg(target_os = "android")]
-fn app_id_from_internal_url(url: &Url) -> Option<String> {
-    shortcuts::app_id_from_path(url.path())
+/// Key used to focus an existing window for app URLs and the permission page.
+fn route_for_url(url: &Url) -> Option<String> {
+    let path = url.path();
+    if path == "/_flare/permission" || path == "/_flare/permission/" {
+        return Some("permission".to_string());
+    }
+    shortcuts::app_id_from_path(path).map(|app| format!("app:{app}"))
 }
 
 fn open_flare_window(app: &AppHandle, raw: &str) -> Result<(), String> {
     let url = parse_flare_target(app, raw)?;
+    let route = route_for_url(&url);
+
     #[cfg(target_os = "android")]
     {
-        if let Some(app_id) = app_id_from_internal_url(&url) {
-            if platform::bring_app_to_front(&app_id) {
-                return Ok(());
+        // Serialize focus/create decisions so two quick launches of the same
+        // app cannot race and open duplicate windows.
+        let _guard = OPEN_LOCK.lock().unwrap();
+        if let Some(route_key) = &route {
+            let existing = app.state::<WindowRoutes>().live_label(app, route_key);
+            if let Some(label) = existing {
+                if platform::bring_app_to_front(&label) {
+                    platform::finish_main_if_unclaimed();
+                    return Ok(());
+                }
+                // The activity that hosted this window is gone or has no task
+                // anymore: drop the stale window and open a fresh one.
+                platform::finish_window(&label);
+                if let Some(window) = app.get_webview_window(&label) {
+                    let _ = window.close();
+                }
+                app.state::<WindowRoutes>().remove_label(&label);
             }
         }
+        let result = create_flare_window(app, WebviewUrl::External(url), route);
+        if result.is_ok() {
+            platform::finish_main_if_unclaimed();
+        }
+        result
     }
-    create_flare_window(app, WebviewUrl::External(url))
+
+    #[cfg(not(target_os = "android"))]
+    {
+        create_flare_window(app, WebviewUrl::External(url), route)
+    }
 }
 
-fn handle_deep_link(app: &AppHandle, raw: &str) {
+fn handle_flare_url(app: &AppHandle, raw: &str) {
     #[cfg(target_os = "android")]
     if !platform::storage_granted() {
         app.state::<PendingUrls>()
@@ -203,7 +320,17 @@ async fn flare_open_window(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn flare_close_window(window: tauri::WebviewWindow) -> Result<(), String> {
+fn flare_close_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_string();
+    app.state::<WindowRoutes>().remove_label(&label);
+    #[cfg(target_os = "android")]
+    {
+        // Closing the Rust window does not finish the hosting Android activity;
+        // ask Kotlin to finish it so no blank task is left behind.
+        if platform::finish_window(&label) {
+            return Ok(());
+        }
+    }
     window.close().map_err(|err| err.to_string())
 }
 
@@ -402,9 +529,9 @@ fn handle_flare_protocol(
 pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_deep_link::init())
         .manage(FlareRoot::new())
         .manage(PendingUrls(Mutex::new(Vec::new())))
+        .manage(WindowRoutes::default())
         .invoke_handler(tauri::generate_handler![
             fs::flare_fs_read,
             fs::flare_fs_write,
@@ -428,6 +555,14 @@ pub fn run() {
             flare_take_pending_urls,
         ]);
 
+    // Android intents are delivered natively through `FlareBridge` instead of
+    // the deep-link plugin: the plugin only reads the launch intent when the
+    // first webview loads, which is too late for the initial window.
+    #[cfg(not(target_os = "android"))]
+    {
+        builder = builder.plugin(tauri_plugin_deep_link::init());
+    }
+
     #[cfg(windows)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {
@@ -446,53 +581,33 @@ pub fn run() {
             let root = app.state::<FlareRoot>().inner().clone();
             platform::seed_runtime_files(&root);
 
-            let event_handle = handle.clone();
-            app.deep_link().on_open_url(move |event| {
-                for url in event.urls() {
-                    let app_handle = event_handle.clone();
-                    let raw = url.to_string();
-                    tauri::async_runtime::spawn(async move {
-                        handle_deep_link(&app_handle, &raw);
-                    });
-                }
-            });
-
-            let initial: Vec<String> = app
-                .deep_link()
-                .get_current()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|url| url.to_string())
-                .collect();
-
-            let setup_err = |msg: String| -> Box<dyn std::error::Error> {
-                Box::new(std::io::Error::new(std::io::ErrorKind::Other, msg))
-            };
-
-            #[cfg(target_os = "android")]
-            {
-                if !platform::storage_granted() {
-                    app.state::<PendingUrls>()
-                        .0
-                        .lock()
-                        .unwrap()
-                        .extend(initial.iter().cloned());
-                    open_permission_window(&handle).map_err(setup_err)?;
-                } else if initial.is_empty() {
-                    open_default_app_window(&handle).map_err(setup_err)?;
-                } else {
-                    for url in &initial {
-                        if let Err(err) = open_flare_window(&handle, url) {
-                            eprintln!("[flare] failed to open {url}: {err}");
-                        }
-                    }
-                }
-            }
-
             #[cfg(not(target_os = "android"))]
             {
+                let event_handle = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        let app_handle = event_handle.clone();
+                        let raw = url.to_string();
+                        tauri::async_runtime::spawn(async move {
+                            handle_flare_url(&app_handle, &raw);
+                        });
+                    }
+                });
+
+                let initial: Vec<String> = app
+                    .deep_link()
+                    .get_current()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|url| url.to_string())
+                    .collect();
+
+                let setup_err = |msg: String| -> Box<dyn std::error::Error> {
+                    Box::new(std::io::Error::new(std::io::ErrorKind::Other, msg))
+                };
+
                 if initial.is_empty() {
                     open_default_app_window(&handle).map_err(setup_err)?;
                 } else {
@@ -501,6 +616,18 @@ pub fn run() {
                         if let Err(err) = open_flare_window(&handle, url) {
                             eprintln!("[flare] failed to open {url}: {err}");
                         }
+                    }
+                }
+            }
+
+            #[cfg(target_os = "android")]
+            {
+                let initial = android::install(&handle);
+                if initial.is_empty() {
+                    handle_flare_url(&handle, DEFAULT_APP_URL);
+                } else {
+                    for url in &initial {
+                        handle_flare_url(&handle, url);
                     }
                 }
             }

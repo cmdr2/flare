@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.flare" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- Matches the runtime background so window creation never flashes white/black. -->
+        <item name="android:windowBackground">@color/flare_background</item>
     </style>
 </resources>
