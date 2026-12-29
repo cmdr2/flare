@@ -20,7 +20,6 @@ const REPO_DIR = '/sys/flare';
 const REPO_URL = 'https://github.com/cmdr2/flare.git';
 const EXPECTED_REPO = 'github.com/cmdr2/flare';
 const MAIN_BRANCH = 'main';
-const GIT_COMMITTER = { name: 'Flare', email: 'flare@localhost' };
 
 let apps = [];
 let installed = new Set();
@@ -105,11 +104,6 @@ function showGitProgress(event) {
   }
 }
 
-function isNothingToStash(error) {
-  const message = describeError(error);
-  return /nothing to stash/i.test(message) || error?.code === 'NotFoundError';
-}
-
 async function removeTree(path) {
   let stats;
   try {
@@ -192,7 +186,7 @@ async function fetchMain() {
   });
 }
 
-async function pullRebaseMain() {
+async function pullMain() {
   const fetchResult = await fetchMain();
   let remoteOid = fetchResult?.fetchHead || null;
   if (!remoteOid) {
@@ -214,71 +208,7 @@ async function pullRebaseMain() {
     localOid = null;
   }
 
-  if (!localOid) {
-    await git.writeRef({
-      fs: gitFs,
-      dir: REPO_DIR,
-      ref: `refs/heads/${MAIN_BRANCH}`,
-      value: remoteOid,
-      force: true
-    });
-    await git.checkout({ fs: gitFs, dir: REPO_DIR, ref: MAIN_BRANCH, force: true });
-    return { before: null, after: remoteOid };
-  }
-
-  if (localOid === remoteOid) {
-    return { before: localOid, after: localOid };
-  }
-
-  const localIsAncestor = await git.isDescendent({
-    fs: gitFs,
-    dir: REPO_DIR,
-    oid: remoteOid,
-    ancestor: localOid
-  });
-  if (localIsAncestor) {
-    await git.writeRef({
-      fs: gitFs,
-      dir: REPO_DIR,
-      ref: `refs/heads/${MAIN_BRANCH}`,
-      value: remoteOid,
-      force: true
-    });
-    await git.checkout({ fs: gitFs, dir: REPO_DIR, ref: MAIN_BRANCH, force: true });
-    return { before: localOid, after: remoteOid };
-  }
-
-  const remoteIsAncestor = await git.isDescendent({
-    fs: gitFs,
-    dir: REPO_DIR,
-    oid: localOid,
-    ancestor: remoteOid
-  });
-  if (remoteIsAncestor) {
-    return { before: localOid, after: localOid };
-  }
-
-  // Diverged branches: replay local commits on top of origin/main (pull --rebase).
-  const mergeBases = await git.findMergeBase({
-    fs: gitFs,
-    dir: REPO_DIR,
-    oids: [localOid, remoteOid]
-  });
-  const base = Array.isArray(mergeBases) && mergeBases.length > 0 ? mergeBases[0] : null;
-  if (!base) {
-    throw new Error('Could not find a common ancestor for main.');
-  }
-
-  const history = await git.log({ fs: gitFs, dir: REPO_DIR, ref: localOid });
-  const replay = [];
-  for (const entry of history) {
-    if (entry.oid === base) {
-      break;
-    }
-    replay.push(entry.oid);
-  }
-  replay.reverse();
-
+  // Discard any local state and reset main to origin/main.
   await git.writeRef({
     fs: gitFs,
     dir: REPO_DIR,
@@ -287,93 +217,12 @@ async function pullRebaseMain() {
     force: true
   });
   await git.checkout({ fs: gitFs, dir: REPO_DIR, ref: MAIN_BRANCH, force: true });
-  for (const oid of replay) {
-    setStatus('Rebasing local commits...');
-    await git.cherryPick({
-      fs: gitFs,
-      dir: REPO_DIR,
-      oid,
-      committer: GIT_COMMITTER
-    });
-  }
-
-  const after = await git.resolveRef({
-    fs: gitFs,
-    dir: REPO_DIR,
-    ref: `refs/heads/${MAIN_BRANCH}`
-  });
-  return { before: localOid, after };
+  return { before: localOid, after: remoteOid };
 }
 
 async function updateExistingRepo() {
-  await git.setConfig({
-    fs: gitFs,
-    dir: REPO_DIR,
-    path: 'user.name',
-    value: GIT_COMMITTER.name
-  });
-  await git.setConfig({
-    fs: gitFs,
-    dir: REPO_DIR,
-    path: 'user.email',
-    value: GIT_COMMITTER.email
-  });
-
-  setStatus('Saving local changes...');
-  try {
-    await git.stash({
-      fs: gitFs,
-      dir: REPO_DIR,
-      op: 'push',
-      message: 'Flare update'
-    });
-  } catch (error) {
-    if (!isNothingToStash(error)) {
-      throw error;
-    }
-  }
-
-  setStatus('Resetting repository...');
-  let currentBranch = null;
-  try {
-    currentBranch = await git.currentBranch({ fs: gitFs, dir: REPO_DIR, fullname: false });
-  } catch (_error) {
-    currentBranch = null;
-  }
-  if (currentBranch) {
-    await git.checkout({ fs: gitFs, dir: REPO_DIR, ref: currentBranch, force: true });
-  } else {
-    await git.checkout({
-      fs: gitFs,
-      dir: REPO_DIR,
-      ref: 'HEAD',
-      force: true,
-      noUpdateHead: true
-    });
-  }
-
-  setStatus('Switching to main...');
-  try {
-    await git.checkout({
-      fs: gitFs,
-      dir: REPO_DIR,
-      ref: MAIN_BRANCH,
-      remote: 'origin',
-      force: true
-    });
-  } catch (_error) {
-    await fetchMain();
-    await git.checkout({
-      fs: gitFs,
-      dir: REPO_DIR,
-      ref: MAIN_BRANCH,
-      remote: 'origin',
-      force: true
-    });
-  }
-
   setStatus('Pulling latest changes...');
-  const result = await pullRebaseMain();
+  const result = await pullMain();
   return {
     changed: result.before !== result.after,
     before: result.before,
