@@ -2,9 +2,9 @@ import { fs } from '/libs/flare/fs.js';
 
 export const SYNC_SOURCE = 'flare-sync';
 export const CREDENTIALS_STORAGE_KEY = 'flare-sync-credentials';
-export const LOCAL_INDEX_PATH = '/var/log/sync/local.index';
-export const REMOTE_INDEX_PATH = '/var/log/sync/remote.index';
-export const SYNC_LOG_PATH = '/var/log/sync/log.txt';
+export const LOCAL_INDEX_PATH = '/home/.sync/.local';
+export const REMOTE_INDEX_PATH = '/home/.sync/.remote';
+export const SYNC_LOG_PATH = '/home/.sync/log.txt';
 const SYNC_ROOT = '/home';
 const MD5_HEX_LENGTH = 32;
 const MAX_SYNC_LOG_ENTRIES = 100;
