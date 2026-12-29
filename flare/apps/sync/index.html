@@ -119,7 +119,6 @@
       CREDENTIALS_STORAGE_KEY,
       SYNC_SOURCE,
       hasValidCredentials,
-      initializeSyncRuntime,
       inspectSyncState,
       performSync,
       readSavedCredentials,
@@ -139,7 +138,6 @@
       githubPat: document.getElementById('github-pat')
     };
 
-    await initializeSyncRuntime();
     await loadSavedCredentialsIntoForm();
     setViewStatus(embedded ? 'Embedded sync runtime ready.' : 'Update credentials here. Sync runs only when an app sends a command.');
 

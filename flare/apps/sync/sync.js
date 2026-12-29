@@ -16,10 +16,6 @@ const SPARK_MD5_URL = '/libs/spark-md5.min.js';
 let awsSdkPromise = null;
 let sparkMd5Promise = null;
 
-export async function initializeSyncRuntime() {
-    await ensureDir('/home/.sync');
-}
-
 export async function readSavedCredentials() {
     let raw;
     try {
