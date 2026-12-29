@@ -119,6 +119,14 @@ main {
     text-transform: uppercase;
     letter-spacing: 0.06em;
 }
+.live-distance {
+    font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+    letter-spacing: 0.01em;
+}
 .lane-rule {
     width: 64px;
     height: 3px;

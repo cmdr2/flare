@@ -236,6 +236,7 @@ const els = {
     totalTime: document.getElementById("total-time"),
     livePace: document.getElementById("live-pace"),
     livePaceValue: document.getElementById("live-pace-value"),
+    liveDistance: document.getElementById("live-distance"),
     clockIdle: document.getElementById("clock-idle"),
     clockRun: document.getElementById("clock-run"),
     startBtn: document.getElementById("start-btn"),
@@ -311,6 +312,7 @@ function recordLap(allowCalibrate = true) {
     if (allowCalibrate && lapSteps > 0) {
         maybeCalibrateStride(lapTime, lapSteps);
     }
+    updateLiveDistance();
 
     const stats = computeLapStats(state.currentRun);
     const lastIndex = stats.length - 1;
@@ -334,6 +336,7 @@ function setStrideLength(v) {
     state.strideLength = clampStride(v);
     els.strideLengthInput.value = state.strideLength;
     saveStrideLengthSetting(state.strideLength);
+    updateLiveDistance();
 }
 
 // ---------------- Live pace sensor plumbing ----------------
@@ -341,10 +344,32 @@ function setLivePaceText(text) {
     els.livePaceValue.textContent = text;
 }
 
+// Total distance so far: completed laps are the baseline (each lap counts as
+// its configured distance), plus the current partial lap estimated from step
+// count since the last lap using the current stride length.
+function computeCurrentDistanceM() {
+    if (!state.currentRun) return null;
+    const lapCount = Array.isArray(state.currentRun.laps) ? state.currentRun.laps.length : 0;
+    const lapDistance = state.currentRun.lapDistance || state.lapDistance;
+    const baseline = lapCount * lapDistance;
+    const stepsSinceLap = Math.max(0, state.lastSessionSteps - state.lapStartSteps);
+    return baseline + stepsSinceLap * state.strideLength;
+}
+
+function updateLiveDistance() {
+    const distanceM = computeCurrentDistanceM();
+    if (distanceM == null || !Number.isFinite(distanceM)) {
+        els.liveDistance.textContent = "(-- km)";
+        return;
+    }
+    els.liveDistance.textContent = `(${(distanceM / 1000).toFixed(2)} km)`;
+}
+
 function resetLivePace() {
     state.smoothedCadence = null;
     state.lastPaceUpdateMs = null;
     setLivePaceText("--:--");
+    els.liveDistance.textContent = "(-- km)";
 }
 
 function onStepEvent(event) {
@@ -362,6 +387,7 @@ function onStepEvent(event) {
 }
 
 function refreshPace() {
+    updateLiveDistance();
     const now = Date.now();
     const cutoff = now - PACE_WINDOW_MS;
     while (state.stepEvents.length > 0 && state.stepEvents[0].t < cutoff) {
