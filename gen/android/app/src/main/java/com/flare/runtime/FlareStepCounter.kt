@@ -72,7 +72,7 @@ object FlareStepCounter {
         json.put("available", counter != null || detector != null)
         json.put(
             "permission",
-            if (permissionGranted(context)) "granted" else "required",
+            if (permissionGranted(context)) "granted" else "prompt",
         )
         synchronized(lock) {
             json.put("running", registered)

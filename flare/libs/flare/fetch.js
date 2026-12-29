@@ -6,6 +6,8 @@
 // through Rust instead. Everything else (same-origin requests, non-http
 // schemes, and Tauri's own IPC traffic) falls through to the original fetch().
 
+import { invoke } from './native.js';
+
 const HTTP_COMMAND = 'flare_http_request';
 const SKIP_RESPONSE_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -136,11 +138,7 @@ function invokeTransport(payload, signal) {
     let pending;
     invokingTransport = true;
     try {
-      const core = globalThis.__TAURI__?.core;
-      if (!core || typeof core.invoke !== 'function') {
-        throw new TypeError('Tauri runtime unavailable');
-      }
-      pending = core.invoke(HTTP_COMMAND, { request: payload });
+      pending = invoke(HTTP_COMMAND, { request: payload });
     } catch (error) {
       invokingTransport = false;
       finish(reject, asNetworkError(error));

@@ -1,62 +1,25 @@
 // FlareFS: promise-based file system API backed by the real Flare folder
-// through Tauri commands. No IndexedDB, no globals, no fallbacks.
+// through Tauri commands. Follows Node's `fs/promises` conventions (coded
+// errors, encodings, Stats) with no IndexedDB, no globals, no fallbacks.
 
-function fsError(code, message, path) {
-    const error = new Error(message || code);
-    error.code = code;
-    if (path !== undefined && path !== null) {
-        error.path = path;
-    }
-    return error;
-}
+import { FlareError, invoke, normalizeError } from './native.js';
 
-function normalizeError(err, path) {
-    if (err instanceof Error && typeof err.code === 'string') {
-        if (err.path === undefined && path !== undefined) {
-            err.path = path;
-        }
-        return err;
-    }
-    let code = 'EIO';
-    let message = '';
-    let errPath = path;
-    if (err && typeof err === 'object') {
-        if (typeof err.code === 'string') {
-            code = err.code;
-        }
-        if (typeof err.message === 'string') {
-            message = err.message;
-        }
-        if (typeof err.path === 'string') {
-            errPath = err.path;
-        }
-    } else if (typeof err === 'string') {
-        message = err;
-    }
-    return fsError(code, message || code, errPath);
-}
-
-function invokeFunction() {
-    const invoke = globalThis.__TAURI__?.core?.invoke;
-    if (typeof invoke !== 'function') {
-        throw fsError('ENOSYS', 'flare runtime unavailable');
-    }
-    return invoke;
-}
-
-async function call(command, args, options) {
-    const invoke = invokeFunction();
+async function call(command, args, path, options) {
     try {
         return await invoke(command, args, options);
     } catch (err) {
-        throw normalizeError(err);
+        throw normalizeError(err, path);
     }
 }
 
 function assertPath(path) {
     if (typeof path !== 'string') {
-        throw fsError('EINVAL', 'path must be a string', path);
+        throw new FlareError('EINVAL', 'path must be a string', path);
     }
+}
+
+function joinPath(dir, name) {
+    return dir.endsWith('/') ? dir + name : dir + '/' + name;
 }
 
 function normalizeEncoding(encoding) {
@@ -82,7 +45,7 @@ function normalizeEncoding(encoding) {
         case 'utf-16le':
             return 'utf16le';
         default:
-            throw fsError('EINVAL', `unknown encoding: ${encoding}`);
+            throw new FlareError('EINVAL', `unknown encoding: ${encoding}`);
     }
 }
 
@@ -133,13 +96,13 @@ function encodeString(text, encoding) {
         }
         case 'hex': {
             if (text.length % 2 !== 0) {
-                throw fsError('EINVAL', 'invalid hex string');
+                throw new FlareError('EINVAL', 'invalid hex string');
             }
             const out = new Uint8Array(text.length / 2);
             for (let i = 0; i < out.length; i += 1) {
                 const byte = Number.parseInt(text.slice(i * 2, i * 2 + 2), 16);
                 if (Number.isNaN(byte)) {
-                    throw fsError('EINVAL', 'invalid hex string');
+                    throw new FlareError('EINVAL', 'invalid hex string');
                 }
                 out[i] = byte;
             }
@@ -148,7 +111,7 @@ function encodeString(text, encoding) {
         case 'base64':
             return fromBase64(text);
         default:
-            throw fsError('EINVAL', `unknown encoding: ${encoding}`);
+            throw new FlareError('EINVAL', `unknown encoding: ${encoding}`);
     }
 }
 
@@ -188,7 +151,7 @@ function decodeBytes(bytes, encoding) {
         case 'base64':
             return toBase64(bytes);
         default:
-            throw fsError('EINVAL', `unknown encoding: ${encoding}`);
+            throw new FlareError('EINVAL', `unknown encoding: ${encoding}`);
     }
 }
 
@@ -202,32 +165,34 @@ function toUint8Array(data, path) {
     if (ArrayBuffer.isView(data)) {
         return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     }
-    throw fsError('EINVAL', 'data must be a string, Uint8Array, ArrayBuffer, or ArrayBufferView', path);
+    throw new FlareError('EINVAL', 'data must be a string, Uint8Array, ArrayBuffer, or ArrayBufferView', path);
 }
 
 function responseToBytes(response) {
-    if (response instanceof Uint8Array) {
-        return response;
-    }
     if (response instanceof ArrayBuffer) {
         return new Uint8Array(response);
     }
-    if (ArrayBuffer.isView(response)) {
-        return new Uint8Array(response.buffer, response.byteOffset, response.byteLength);
-    }
-    if (Array.isArray(response)) {
-        return Uint8Array.from(response);
-    }
-    if (response && typeof response === 'object' && Array.isArray(response.data)) {
-        return Uint8Array.from(response.data);
-    }
-    return new Uint8Array(0);
+    throw new FlareError('EIO', 'invalid read response');
 }
 
-function makeStats(raw, path) {
-    if (!raw || typeof raw !== 'object') {
-        throw fsError('EIO', 'invalid stat response', path);
+function dataToBytes(data, encoding, path) {
+    if (typeof data === 'string') {
+        return encodeString(data, encoding ?? 'utf8');
     }
+    // Copy into a plain Uint8Array: Buffer polyfills define toJSON(), which
+    // would otherwise change the Android IPC JSON payload shape.
+    return new Uint8Array(toUint8Array(data, path));
+}
+
+function writeOptions(opts, data) {
+    const options = typeof opts === 'string' ? { encoding: opts } : (opts ?? {});
+    const encoding = normalizeEncoding(
+        options.encoding ?? (typeof data === 'string' ? 'utf8' : null)
+    );
+    return { encoding, mode: typeof options.mode === 'number' ? options.mode : undefined };
+}
+
+function makeStats(raw) {
     return {
         type: raw.type,
         size: raw.size,
@@ -238,11 +203,11 @@ function makeStats(raw, path) {
         mtime: new Date(raw.mtimeMs),
         ctime: new Date(raw.ctimeMs),
         atime: new Date(raw.atimeMs),
-        ino: raw.ino || 0,
-        dev: raw.dev || 0,
-        nlink: raw.nlink || 0,
-        uid: raw.uid || 0,
-        gid: raw.gid || 0,
+        ino: raw.ino,
+        dev: raw.dev,
+        nlink: raw.nlink,
+        uid: raw.uid,
+        gid: raw.gid,
         isFile() {
             return this.type === 'file';
         },
@@ -259,122 +224,167 @@ export class FlareFS {
     async readFile(path, opts) {
         assertPath(path);
         const encoding = normalizeEncoding(typeof opts === 'string' ? opts : opts?.encoding);
-        let response;
-        try {
-            response = await call('flare_fs_read', { path });
-        } catch (err) {
-            throw normalizeError(err, path);
-        }
+        const response = await call('flare_fs_read', { path }, path);
         const bytes = responseToBytes(response);
         return encoding ? decodeBytes(bytes, encoding) : bytes;
     }
 
     async writeFile(path, data, opts) {
         assertPath(path);
-        const options = typeof opts === 'string' ? { encoding: opts } : (opts ?? {});
-        const encoding = normalizeEncoding(
-            options.encoding ?? (typeof data === 'string' ? 'utf8' : null)
-        );
-        let bytes;
-        if (typeof data === 'string') {
-            bytes = encodeString(data, encoding ?? 'utf8');
-        } else {
-            // Copy into a plain Uint8Array: Buffer polyfills define toJSON(),
-            // which would otherwise change the Android IPC JSON payload shape.
-            bytes = new Uint8Array(toUint8Array(data, path));
+        const { encoding, mode } = writeOptions(opts, data);
+        const bytes = dataToBytes(data, encoding, path);
+        const headers = { 'x-flare-path': encodeURIComponent(path) };
+        if (mode !== undefined) {
+            headers['x-flare-mode'] = String(mode);
         }
-        const headers = {
-            'x-flare-path': encodeURIComponent(path)
-        };
-        if (typeof options.mode === 'number') {
-            headers['x-flare-mode'] = String(options.mode);
-        }
+        await call('flare_fs_write', bytes, path, { headers });
+    }
+
+    async appendFile(path, data, opts) {
+        assertPath(path);
+        const { encoding, mode } = writeOptions(opts, data);
+        const addition = dataToBytes(data, encoding, path);
+        let existing = new Uint8Array(0);
         try {
-            await call('flare_fs_write', bytes, { headers });
+            existing = responseToBytes(await call('flare_fs_read', { path }, path));
         } catch (err) {
-            throw normalizeError(err, path);
+            if (!err || err.code !== 'ENOENT') {
+                throw err;
+            }
         }
+        const bytes = new Uint8Array(existing.length + addition.length);
+        bytes.set(existing, 0);
+        bytes.set(addition, existing.length);
+        const headers = { 'x-flare-path': encodeURIComponent(path) };
+        if (mode !== undefined) {
+            headers['x-flare-mode'] = String(mode);
+        }
+        await call('flare_fs_write', bytes, path, { headers });
     }
 
     async unlink(path) {
         assertPath(path);
-        await call('flare_fs_unlink', { path });
+        await call('flare_fs_unlink', { path }, path);
     }
 
     async rename(oldPath, newPath) {
         assertPath(oldPath);
         assertPath(newPath);
-        await call('flare_fs_rename', { oldPath, newPath });
+        await call('flare_fs_rename', { oldPath, newPath }, oldPath);
     }
 
     async cp(src, dest, opts) {
         assertPath(src);
         assertPath(dest);
         const options = opts ?? {};
-        await call('flare_fs_copy', {
-            src,
-            dest,
-            options: {
-                recursive: !!options.recursive,
-                force: options.force === undefined ? null : !!options.force,
-                errorOnExist: !!options.errorOnExist
-            }
-        });
+        await call(
+            'flare_fs_copy',
+            {
+                src,
+                dest,
+                options: {
+                    recursive: !!options.recursive,
+                    force: options.force === undefined ? null : !!options.force,
+                    errorOnExist: !!options.errorOnExist
+                }
+            },
+            src
+        );
+    }
+
+    async copyFile(src, dest) {
+        assertPath(src);
+        assertPath(dest);
+        await call(
+            'flare_fs_copy',
+            {
+                src,
+                dest,
+                options: { recursive: false, force: true, errorOnExist: false }
+            },
+            src
+        );
     }
 
     async mkdir(path, opts) {
         assertPath(path);
         const options = opts ?? {};
-        await call('flare_fs_mkdir', {
-            path,
-            recursive: !!options.recursive,
-            mode: typeof options.mode === 'number' ? options.mode : null
-        });
+        await call(
+            'flare_fs_mkdir',
+            {
+                path,
+                recursive: !!options.recursive,
+                mode: typeof options.mode === 'number' ? options.mode : null
+            },
+            path
+        );
     }
 
     async rmdir(path) {
         assertPath(path);
-        await call('flare_fs_rmdir', { path });
+        await call('flare_fs_rmdir', { path }, path);
+    }
+
+    async rm(path, opts) {
+        assertPath(path);
+        const options = opts ?? {};
+        const recursive = !!options.recursive;
+        const force = !!options.force;
+        let stats;
+        try {
+            stats = await this.stat(path);
+        } catch (err) {
+            if (force && err && err.code === 'ENOENT') {
+                return;
+            }
+            throw err;
+        }
+        if (stats.isDirectory()) {
+            if (!recursive) {
+                throw new FlareError('EISDIR', `path is a directory: ${path}`, path);
+            }
+            const names = await this.readdir(path);
+            for (const name of names) {
+                await this.rm(joinPath(path, name), { recursive: true, force });
+            }
+            await call('flare_fs_rmdir', { path }, path);
+            return;
+        }
+        await call('flare_fs_unlink', { path }, path);
     }
 
     async readdir(path, opts) {
         assertPath(path);
-        let items;
-        try {
-            items = await call('flare_fs_readdir', { path });
-        } catch (err) {
-            throw normalizeError(err, path);
-        }
-        const list = Array.isArray(items) ? items : [];
+        const items = await call('flare_fs_readdir', { path }, path);
         const withFileTypes = opts && typeof opts === 'object' && opts.withFileTypes === true;
         if (!withFileTypes) {
-            return list.map((item) => item.name);
+            return items.map((item) => item.name);
         }
-        return list.map((item) => ({
+        return items.map((item) => ({
             name: item.name,
-            isFile: () => item.isFile === true,
-            isDirectory: () => item.isDir === true,
+            isFile: () => item.isFile,
+            isDirectory: () => item.isDir,
             isSymbolicLink: () => false
         }));
     }
 
     async stat(path) {
         assertPath(path);
-        let raw;
-        try {
-            raw = await call('flare_fs_stat', { path });
-        } catch (err) {
-            throw normalizeError(err, path);
-        }
-        return makeStats(raw, path);
+        const raw = await call('flare_fs_stat', { path }, path);
+        return makeStats(raw);
+    }
+
+    async access(path) {
+        assertPath(path);
+        await this.stat(path);
     }
 
     async chmod(path, mode) {
         assertPath(path);
         if (typeof mode !== 'number' || !Number.isFinite(mode)) {
-            throw fsError('EINVAL', 'mode must be a number', path);
+            throw new FlareError('EINVAL', 'mode must be a number', path);
         }
-        await call('flare_fs_chmod', { path, mode: mode >>> 0 });
+        await call('flare_fs_chmod', { path, mode: mode >>> 0 }, path);
     }
 
     get promises() {

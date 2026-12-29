@@ -3,7 +3,6 @@ use include_dir::{include_dir, Dir};
 
 static STARTER_APPS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/flare/apps");
 static STARTER_LIBS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/flare/libs");
-const STARTER_FS_JS: &[u8] = include_bytes!("../flare/libs/flare/fs.js");
 
 const RUNTIME_VERSION_MARKER: &str = "/libs/flare/.flare-version";
 const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -85,7 +84,6 @@ pub fn seed_runtime_files(root: &FlareRoot) {
     seed_tree(root, &STARTER_LIBS, "/libs", version_changed);
 
     if version_changed {
-        write_file(root, "/libs/flare/fs.js", STARTER_FS_JS, true);
         write_file(root, RUNTIME_VERSION_MARKER, RUNTIME_VERSION.as_bytes(), true);
     }
 }

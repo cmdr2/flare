@@ -1,12 +1,7 @@
 import { Buffer } from '/libs/buffer.mjs';
 import { installFetchProxy } from '/libs/flare/fetch.js';
 import { fs } from '/libs/flare/fs.js';
-import {
-  installShortcut,
-  listApps,
-  listShortcuts,
-  uninstallShortcut
-} from '/libs/flare/shortcuts.js';
+import { shortcuts } from '/libs/flare/shortcuts.js';
 
 if (!globalThis.Buffer) {
   globalThis.Buffer = Buffer;
@@ -508,11 +503,11 @@ async function toggleShortcut(app, isInstalled) {
   setStatus('');
   try {
     if (isInstalled) {
-      await uninstallShortcut(app.id);
+      await shortcuts.uninstall(app.id);
       installed.delete(app.id);
       setStatus('Removed shortcut for ' + app.name + '.');
     } else {
-      await installShortcut(app.id);
+      await shortcuts.install(app.id);
       installed.add(app.id);
       setStatus('Shortcut installed for ' + app.name + '.');
     }
@@ -527,7 +522,7 @@ async function toggleShortcut(app, isInstalled) {
 
 async function refreshInstalled() {
   try {
-    const result = await listShortcuts();
+    const result = await shortcuts.list();
     installed = new Set(Array.isArray(result) ? result : []);
   } catch (_error) {
     installed = new Set();
@@ -539,7 +534,7 @@ async function load() {
   const token = ++loadToken;
   setStatus('');
   try {
-    const result = await listApps();
+    const result = await shortcuts.apps();
     if (token !== loadToken) {
       return;
     }

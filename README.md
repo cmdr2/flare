@@ -68,8 +68,37 @@ await fs.promises.writeFile('/home/notes.txt', 'hello');
 const entries = await fs.promises.readdir('/libs', { withFileTypes: true });
 ```
 
-- Promise-based API: `readFile`, `writeFile`, `unlink`, `rename`, `cp`, `mkdir`, `rmdir`, `readdir`, `stat`, `chmod`; `fs.promises === fs`.
+- Promise-based API: `readFile`, `writeFile`, `appendFile`, `unlink`, `rename`, `cp`, `copyFile`, `mkdir`, `rmdir`, `rm`, `readdir`, `stat`, `access`, `chmod`; `fs.promises === fs`.
 - Backed by real files under the Flare root through Tauri commands; no IndexedDB and no browser fallback.
 - Virtual `/` is the Flare folder, so `/apps`, `/libs` and `/home` are all accessible through the API and over HTTP.
 - Paths containing `..`, drive/UNC prefixes, or symlink components are rejected (`EACCES` / `EPERM`). Root deletion/mutation is blocked with `EACCES`.
 - Errors are `Error` objects with Node-compatible `.code` and optional `.path`.
+
+## Native feature APIs
+
+Native features are exposed to apps as ES modules under `/libs/flare/`. All of
+them build on `/libs/flare/native.js`, which owns the shared contract:
+
+- `invoke(command, args, options)` — calls a runtime command and normalizes
+  failures into a `FlareError` carrying a string `.code` (`ENOSYS` when running
+  outside the runtime, `EPERM`, `EUNAVAILABLE`, `EINVAL`, `EIO`, …).
+- Permissions use the Web Permissions vocabulary: `granted`, `prompt`, or
+  `unavailable`. Permissions are process-wide: every app gets whatever the
+  runtime has been granted.
+- The feature template: an exported object with `status()` →
+  `{ available, permission, … }` and `requestPermission()` → resolves to the
+  resulting permission state. Verbs throw coded errors on failure (never bare
+  `false`/`void`). Streaming features expose `subscribe(listener)` → unsubscribe.
+
+Feature modules:
+
+- `steps.js` — device step sensor. `status()`, `requestPermission()`, `start()`,
+  `stop()`, and `subscribe(({ steps, timestamp }) => …)` where `steps` counts
+  steps in the current sensor session and `timestamp` is wall-clock ms since the
+  Unix epoch. The runtime keeps the sensor sampling window to itself; apps just
+  receive step events.
+- `shortcuts.js` — app listing and launcher shortcuts: `apps()`, `list()`,
+  `install(app)`, `uninstall(app)`.
+- `fetch.js` — Web Fetch compatible cross-origin proxy; apps opt in with
+  `installFetchProxy()`.
+- `fs.js` — Node `fs/promises` compatible file system API (see above).

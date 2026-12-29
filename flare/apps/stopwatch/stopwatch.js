@@ -178,24 +178,23 @@ const PACE_SMOOTH_TAU_MS = 1500;
 const CALIBRATION_MIN_LAP_MS = 30000;
 const CALIBRATION_MIN_STEPS = 30;
 
-function computeCadence(samples, nowMs) {
-    if (!Array.isArray(samples) || samples.length < 3) return null;
+function computeCadence(events, nowMs) {
+    if (!Array.isArray(events) || events.length < 3) return null;
     if (!Number.isFinite(nowMs)) return null;
     const cutoff = nowMs - PACE_WINDOW_MS;
     let first = -1;
     let last = -1;
-    for (let i = 0; i < samples.length; i++) {
-        const sample = samples[i];
-        if (!Array.isArray(sample) || sample.length < 2) continue;
-        const t = sample[0];
-        if (!Number.isFinite(t) || t < cutoff) continue;
-        if (t > nowMs) break;
+    for (let i = 0; i < events.length; i++) {
+        const event = events[i];
+        if (!event || !Number.isFinite(event.t) || !Number.isFinite(event.steps)) continue;
+        if (event.t < cutoff) continue;
+        if (event.t > nowMs) break;
         if (first === -1) first = i;
         last = i;
     }
     if (first === -1 || last <= first) return null;
-    const span = samples[last][0] - samples[first][0];
-    const intervals = samples[last][1] - samples[first][1];
+    const span = events[last].t - events[first].t;
+    const intervals = events[last].steps - events[first].steps;
     if (span < PACE_MIN_SPAN_MS || !(intervals >= 2)) return null;
     const cadence = (intervals / span) * 60000;
     return Number.isFinite(cadence) && cadence > 0 ? cadence : null;
@@ -223,10 +222,9 @@ const state = {
     runsById: new Map(),
     // live pace / step counter
     stepsRunning: false,
-    stepsPollTimer: null,
-    stepsPollInFlight: false,
-    permissionTimer: null,
-    permissionRequested: false,
+    stepsUnsubscribe: null,
+    paceTimer: null,
+    stepEvents: [],
     smoothedCadence: null,
     lastPaceUpdateMs: null,
     lastSessionSteps: 0,
@@ -347,27 +345,42 @@ function resetLivePace() {
     setLivePaceText("--:--");
 }
 
-function updateLivePace(data) {
-    if (!data) return;
-    if (Number.isFinite(data.sessionSteps)) {
-        state.lastSessionSteps = data.sessionSteps;
+function onStepEvent(event) {
+    if (!event || state.status !== "running") return;
+    if (Number.isFinite(event.steps)) {
+        state.lastSessionSteps = event.steps;
     }
-    const cadence = computeCadence(data.samples, data.nowMs);
+    if (Number.isFinite(event.timestamp) && Number.isFinite(event.steps)) {
+        state.stepEvents.push({ t: event.timestamp, steps: event.steps });
+        if (state.stepEvents.length > 512) {
+            state.stepEvents.splice(0, state.stepEvents.length - 512);
+        }
+    }
+    refreshPace();
+}
+
+function refreshPace() {
+    const now = Date.now();
+    const cutoff = now - PACE_WINDOW_MS;
+    while (state.stepEvents.length > 0 && state.stepEvents[0].t < cutoff) {
+        state.stepEvents.shift();
+    }
+    const cadence = computeCadence(state.stepEvents, now);
     if (cadence == null) {
         state.smoothedCadence = null;
         state.lastPaceUpdateMs = null;
         setLivePaceText("--:--");
         return;
     }
-    const now = performance.now();
+    const perfNow = performance.now();
     if (state.smoothedCadence == null || state.lastPaceUpdateMs == null) {
         state.smoothedCadence = cadence;
     } else {
-        const dt = Math.min(2000, Math.max(0, now - state.lastPaceUpdateMs));
+        const dt = Math.min(2000, Math.max(0, perfNow - state.lastPaceUpdateMs));
         const alpha = 1 - Math.exp(-dt / PACE_SMOOTH_TAU_MS);
         state.smoothedCadence += alpha * (cadence - state.smoothedCadence);
     }
-    state.lastPaceUpdateMs = now;
+    state.lastPaceUpdateMs = perfNow;
 
     const speed = (state.smoothedCadence / 60) * state.strideLength; // m/s
     if (Number.isFinite(speed) && speed > 0.1) {
@@ -377,39 +390,15 @@ function updateLivePace(data) {
     }
 }
 
-async function pollSteps() {
-    if (state.stepsPollInFlight) return;
-    state.stepsPollInFlight = true;
-    try {
-        const data = await steps.read();
-        if (state.status === "running") updateLivePace(data);
-    } catch (err) {
-        // Ignore transient runtime errors; the next poll retries.
-    } finally {
-        state.stepsPollInFlight = false;
+function stopPaceTimer() {
+    if (state.paceTimer) {
+        clearInterval(state.paceTimer);
+        state.paceTimer = null;
     }
-}
-
-function stopStepsPolling() {
-    if (state.stepsPollTimer) {
-        clearInterval(state.stepsPollTimer);
-        state.stepsPollTimer = null;
-    }
-}
-
-function startStepsPolling() {
-    stopStepsPolling();
-    pollSteps();
-    state.stepsPollTimer = setInterval(pollSteps, PACE_POLL_MS);
 }
 
 async function refreshStepsStatus() {
-    let status;
-    try {
-        status = await steps.status();
-    } catch (err) {
-        status = { available: false, permission: "unavailable", running: false };
-    }
+    const status = await steps.status();
     if (!status.available) {
         els.stepsStatus.textContent =
             "Live pace needs the phone's step counter, which is only available on Android.";
@@ -424,74 +413,52 @@ async function refreshStepsStatus() {
     return status;
 }
 
-function clearPermissionTimer() {
-    if (state.permissionTimer) {
-        clearInterval(state.permissionTimer);
-        state.permissionTimer = null;
-    }
-}
-
 async function startSensorNow() {
     if (state.status !== "running" || state.stepsRunning) return;
-    let ok = false;
     try {
-        ok = await steps.start();
+        await steps.start();
     } catch (err) {
-        ok = false;
+        await refreshStepsStatus();
+        return;
     }
     if (state.status !== "running") {
-        if (ok) {
-            try {
-                await steps.stop();
-            } catch (err) {
-                // ignore
-            }
+        try {
+            await steps.stop();
+        } catch (err) {
+            // ignore
         }
         return;
     }
-    if (!ok) return;
     state.stepsRunning = true;
+    state.stepEvents = [];
     resetLivePace();
-    startStepsPolling();
+    state.stepsUnsubscribe = steps.subscribe(onStepEvent);
+    stopPaceTimer();
+    state.paceTimer = setInterval(refreshPace, PACE_POLL_MS);
 }
 
 async function ensureStepSensor() {
     if (state.status !== "running") return;
-    const status = await refreshStepsStatus();
-    if (state.status !== "running") return;
-    if (!status.available) return;
+    let status = await refreshStepsStatus();
+    if (state.status !== "running" || !status.available) return;
 
     if (status.permission !== "granted") {
-        if (!state.permissionRequested) {
-            state.permissionRequested = true;
-            try {
-                await steps.requestPermission();
-            } catch (err) {
-                // ignore
-            }
-        }
-        if (!state.permissionTimer) {
-            state.permissionTimer = setInterval(async () => {
-                if (state.status !== "running") {
-                    clearPermissionTimer();
-                    return;
-                }
-                const current = await refreshStepsStatus();
-                if (current.permission === "granted") {
-                    clearPermissionTimer();
-                    await startSensorNow();
-                }
-            }, 800);
-        }
-        return;
+        const permission = await steps.requestPermission();
+        if (state.status !== "running") return;
+        status = await refreshStepsStatus();
+        if (permission !== "granted") return;
     }
-    clearPermissionTimer();
+    if (state.status !== "running") return;
     await startSensorNow();
 }
 
 function stopStepSensor() {
-    stopStepsPolling();
-    clearPermissionTimer();
+    stopPaceTimer();
+    if (state.stepsUnsubscribe) {
+        state.stepsUnsubscribe();
+        state.stepsUnsubscribe = null;
+    }
+    state.stepEvents = [];
     if (state.stepsRunning) {
         state.stepsRunning = false;
         Promise.resolve(steps.stop()).catch(() => {});
@@ -515,7 +482,6 @@ els.startBtn.addEventListener("click", async () => {
     state.lastLapStart = now;
     state.lastSessionSteps = 0;
     state.lapStartSteps = 0;
-    state.permissionRequested = false;
     state.status = "running";
     els.lapsList.innerHTML = "";
     els.totalTime.textContent = formatClockMs(0);
@@ -550,7 +516,6 @@ els.resetBtn.addEventListener("click", () => {
     state.lastLapStart = null;
     state.lastSessionSteps = 0;
     state.lapStartSteps = 0;
-    state.permissionRequested = false;
     state.status = "idle";
     els.startBtn.hidden = false;
     els.lapsList.innerHTML = "";
@@ -632,7 +597,6 @@ function initSettings() {
     els.strideLengthInput.value = state.strideLength;
     state.autoCalibrate = loadAutoCalibrateSetting();
     els.autoCalibrateInput.checked = state.autoCalibrate;
-    refreshStepsStatus().catch(() => {});
 }
 
 els.lapDistanceInput.addEventListener("change", () => {
@@ -653,12 +617,12 @@ els.autoCalibrateInput.addEventListener("change", () => {
 });
 
 els.stepsPermissionBtn.addEventListener("click", async () => {
-    try {
-        await steps.requestPermission();
-    } catch (err) {
-        // ignore
+    const permission = await steps.requestPermission();
+    if (permission === "granted") {
+        await ensureStepSensor();
+    } else {
+        await refreshStepsStatus();
     }
-    setTimeout(() => refreshStepsStatus().catch(() => {}), 500);
 });
 
 window.addEventListener("pagehide", () => {
@@ -669,5 +633,6 @@ window.addEventListener("pagehide", () => {
 (async function init() {
     initSettings();
     await loadRuns();
+    await refreshStepsStatus();
     showClockState();
 })();

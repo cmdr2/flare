@@ -1,66 +1,35 @@
-// App metadata + shortcut installation helpers for the Flare runtime.
+// Flare app metadata + shortcut installation helpers.
 
-function fsError(code, message, path) {
-    const error = new Error(message || code);
-    error.code = code;
-    if (path !== undefined && path !== null) {
-        error.path = path;
-    }
-    return error;
-}
+import { FlareError, invoke } from './native.js';
 
-function normalizeError(err, path) {
-    if (err instanceof Error && typeof err.code === 'string') {
-        return err;
-    }
-    let code = 'EIO';
-    let message = '';
-    let errPath = path;
-    if (err && typeof err === 'object') {
-        if (typeof err.code === 'string') {
-            code = err.code;
-        }
-        if (typeof err.message === 'string') {
-            message = err.message;
-        }
-        if (typeof err.path === 'string') {
-            errPath = err.path;
-        }
-    } else if (typeof err === 'string') {
-        message = err;
-    }
-    return fsError(code, message || code, errPath);
-}
-
-async function call(command, args, path) {
-    const core = globalThis.__TAURI__?.core;
-    if (!core || typeof core.invoke !== 'function') {
-        throw fsError('ENOSYS', 'flare runtime unavailable', path);
-    }
-    try {
-        return await core.invoke(command, args);
-    } catch (err) {
-        throw normalizeError(err, path);
+function assertApp(app) {
+    if (typeof app !== 'string' || app.length === 0) {
+        throw new FlareError('EINVAL', 'app must be a non-empty string');
     }
 }
 
-export async function listApps() {
-    return call('flare_apps_list');
-}
+export const shortcuts = {
+    /** Lists the apps installed in the Flare folder. */
+    async apps() {
+        return invoke('flare_apps_list');
+    },
 
-export async function listShortcuts() {
-    return call('flare_shortcuts_list');
-}
+    /** Lists the app ids that currently have an installed shortcut. */
+    async list() {
+        return invoke('flare_shortcuts_list');
+    },
 
-export async function installShortcut(app) {
-    return call('flare_shortcuts_install', { app }, app);
-}
+    /** Installs a shortcut for the given app id. */
+    async install(app) {
+        assertApp(app);
+        return invoke('flare_shortcuts_install', { app });
+    },
 
-export async function uninstallShortcut(app) {
-    return call('flare_shortcuts_uninstall', { app }, app);
-}
+    /** Removes the shortcut for the given app id. */
+    async uninstall(app) {
+        assertApp(app);
+        return invoke('flare_shortcuts_uninstall', { app });
+    }
+};
 
-export async function openApp(app) {
-    const url = 'flare://apps/' + encodeURIComponent(app) + '/';
-    return call('flare_open_window', { url });
-}
+export default shortcuts;
