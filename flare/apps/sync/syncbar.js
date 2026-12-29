@@ -9,7 +9,6 @@ const FONT_AWESOME_STYLES = [
     '/libs/fontawesome/css/solid.min.css'
 ];
 const DIRTY_EXCLUDED_PATHS = new Set([
-    '/home/.aws/credentials',
     '/home/.sync/.local',
     '/home/.sync/.remote',
     '/home/.sync/log.txt'

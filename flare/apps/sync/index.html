@@ -81,7 +81,7 @@
 <body>
   <main>
     <h1>Sync Setup</h1>
-    <p>Configure S3 credentials in the shared filesystem. This page only runs sync when it receives commands from the hidden iframe protocol.</p>
+    <p>Configure S3 credentials and an optional GitHub personal access token. Credentials are stored in browser localStorage on this device. This page only runs sync when it receives commands from the hidden iframe protocol.</p>
 
     <form id="credentials-form">
       <label>
@@ -104,6 +104,10 @@
         Prefix
         <input id="prefix" name="prefix" autocomplete="off">
       </label>
+      <label>
+        GitHub Personal Access Token (optional)
+        <input id="github-pat" name="githubPat" autocomplete="off" placeholder="ghp_...">
+      </label>
       <button type="submit">Save credentials</button>
     </form>
 
@@ -112,7 +116,7 @@
 
   <script type="module">
     import {
-      CREDENTIALS_PATH,
+      CREDENTIALS_STORAGE_KEY,
       SYNC_SOURCE,
       hasValidCredentials,
       initializeSyncRuntime,
@@ -131,7 +135,8 @@
       secretKey: document.getElementById('secret-key'),
       region: document.getElementById('region'),
       bucket: document.getElementById('bucket'),
-      prefix: document.getElementById('prefix')
+      prefix: document.getElementById('prefix'),
+      githubPat: document.getElementById('github-pat')
     };
 
     await initializeSyncRuntime();
@@ -156,7 +161,7 @@
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       await saveCredentials(readCredentialsFromForm());
-      setViewStatus('Saved credentials to ' + CREDENTIALS_PATH);
+      setViewStatus('Saved credentials to browser storage (' + CREDENTIALS_STORAGE_KEY + ').');
     });
 
     if (embedded) {
@@ -242,6 +247,7 @@
       formFields.region.value = credentials.region || 'us-east-1';
       formFields.bucket.value = credentials.bucket || '';
       formFields.prefix.value = credentials.prefix || '';
+      formFields.githubPat.value = credentials.githubPat || '';
     }
 
     function readCredentialsFromForm() {
@@ -250,7 +256,8 @@
         secretKey: formFields.secretKey.value.trim(),
         region: formFields.region.value.trim() || 'us-east-1',
         bucket: formFields.bucket.value.trim(),
-        prefix: formFields.prefix.value.trim()
+        prefix: formFields.prefix.value.trim(),
+        githubPat: formFields.githubPat.value.trim()
       };
     }
 

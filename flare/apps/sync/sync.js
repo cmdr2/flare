@@ -1,10 +1,11 @@
 import { fs } from '/libs/flare/fs.js';
 
 export const SYNC_SOURCE = 'flare-sync';
-export const CREDENTIALS_PATH = '/home/.aws/credentials';
+export const CREDENTIALS_STORAGE_KEY = 'flare-sync-credentials';
 export const LOCAL_INDEX_PATH = '/home/.sync/.local';
 export const REMOTE_INDEX_PATH = '/home/.sync/.remote';
 export const SYNC_LOG_PATH = '/home/.sync/log.txt';
+const SYNC_ROOT = '/home';
 const MD5_HEX_LENGTH = 32;
 const MAX_SYNC_LOG_ENTRIES = 100;
 const SYNC_LOG_PREFIX = '[sync]';
@@ -16,73 +17,53 @@ let awsSdkPromise = null;
 let sparkMd5Promise = null;
 
 export async function initializeSyncRuntime() {
-    await ensureDir('/home/.aws');
     await ensureDir('/home/.sync');
 }
 
 export async function readSavedCredentials() {
-    if (!(await exists(CREDENTIALS_PATH))) {
+    let raw;
+    try {
+        raw = localStorage.getItem(CREDENTIALS_STORAGE_KEY);
+    } catch {
         return null;
     }
 
-    return parseCredentials(await readText(CREDENTIALS_PATH));
+    if (!raw) {
+        return null;
+    }
+
+    try {
+        return parseCredentials(raw);
+    } catch {
+        return null;
+    }
 }
 
 export async function saveCredentials(credentials) {
-    await writeText(CREDENTIALS_PATH, serializeCredentials(credentials));
+    localStorage.setItem(CREDENTIALS_STORAGE_KEY, serializeCredentials(credentials));
 }
 
 export function parseCredentials(text) {
-    const credentials = {
-        accessKey: '',
-        secretKey: '',
-        region: 'us-east-1',
-        bucket: '',
-        prefix: ''
-    };
-
-    for (const rawLine of text.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('[') || line.startsWith('#')) {
-            continue;
-        }
-
-        const separator = line.indexOf('=');
-        if (separator === -1) {
-            continue;
-        }
-
-        const key = line.slice(0, separator).trim();
-        const value = line.slice(separator + 1).trim();
-        if (key === 'aws_access_key_id') {
-            credentials.accessKey = value;
-        } else if (key === 'aws_secret_access_key') {
-            credentials.secretKey = value;
-        } else if (key === 'region') {
-            credentials.region = value;
-        } else if (key === 'bucket') {
-            credentials.bucket = value;
-        } else if (key === 'prefix') {
-            credentials.prefix = value;
-        }
-    }
-
-    return credentials;
+    return normalizeCredentials(JSON.parse(text));
 }
 
 export function serializeCredentials(credentials) {
-    return [
-        '[default]',
-        'aws_access_key_id=' + credentials.accessKey,
-        'aws_secret_access_key=' + credentials.secretKey,
-        'region=' + (credentials.region || 'us-east-1'),
-        'bucket=' + credentials.bucket,
-        'prefix=' + (credentials.prefix || '')
-    ].join('\n');
+    return JSON.stringify(normalizeCredentials(credentials));
 }
 
 export function hasValidCredentials(credentials) {
     return Boolean(credentials?.accessKey && credentials?.secretKey && credentials?.region && credentials?.bucket);
+}
+
+function normalizeCredentials(credentials = {}) {
+    return {
+        accessKey: String(credentials.accessKey || ''),
+        secretKey: String(credentials.secretKey || ''),
+        region: String(credentials.region || '').trim() || 'us-east-1',
+        bucket: String(credentials.bucket || ''),
+        prefix: String(credentials.prefix || ''),
+        githubPat: String(credentials.githubPat || '')
+    };
 }
 
 export async function inspectSyncState(credentials, { requestId, onProgress } = {}) {
@@ -180,14 +161,15 @@ export async function performSync({ requestId, onProgress }) {
 }
 
 export function shouldSyncPath(path) {
-    return path !== CREDENTIALS_PATH
+    return typeof path === 'string'
+        && path.startsWith(SYNC_ROOT + '/')
         && path !== LOCAL_INDEX_PATH
         && path !== REMOTE_INDEX_PATH
         && path !== SYNC_LOG_PATH;
 }
 
 async function getLocalFiles() {
-    const files = await listAll('/');
+    const files = await listAll(SYNC_ROOT);
     const entries = {};
 
     for (const filePath of files) {
@@ -522,6 +504,10 @@ async function getOldIndex(indexPath) {
         }
 
         const filePath = line.slice(0, separator);
+        if (!shouldSyncPath(filePath)) {
+            continue;
+        }
+
         const hash = line.slice(separator + 1);
         entries[filePath] = hash;
     }
