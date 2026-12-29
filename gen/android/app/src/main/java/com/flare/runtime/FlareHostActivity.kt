@@ -3,6 +3,7 @@ package com.flare.runtime
 import android.os.Bundle
 import android.view.View
 import androidx.activity.enableEdgeToEdge
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -27,7 +28,14 @@ abstract class FlareHostActivity : TauriActivity() {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            windowInsets
+            // The padding already keeps the webview between the system bars.
+            // Clear those insets before they reach the webview so it does not
+            // report them again through env(safe-area-inset-*), which would
+            // make apps that handle safe areas pad twice.
+            WindowInsetsCompat.Builder(windowInsets)
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.NONE)
+                .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.NONE)
+                .build()
         }
         ViewCompat.requestApplyInsets(root)
     }
