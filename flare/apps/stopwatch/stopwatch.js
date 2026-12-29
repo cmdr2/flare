@@ -235,8 +235,6 @@ const state = {
 
 // ---------------- Elements ----------------
 const els = {
-    pageTitle: document.getElementById("page-title"),
-    statusDot: document.getElementById("status-dot"),
     totalTime: document.getElementById("total-time"),
     livePace: document.getElementById("live-pace"),
     livePaceValue: document.getElementById("live-pace-value"),
@@ -260,15 +258,12 @@ const els = {
     tabPanels: document.querySelectorAll(".tab-panel"),
 };
 
-const titles = { clock: "Clock", runs: "Runs" };
-
 // ---------------- Tab switching ----------------
 els.tabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
         const tab = btn.dataset.tab;
         els.tabBtns.forEach((b) => b.classList.toggle("active", b === btn));
         els.tabPanels.forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
-        els.pageTitle.textContent = titles[tab];
         if (tab === "runs") loadRuns();
     });
 });
@@ -278,12 +273,10 @@ function showClockState() {
     if (state.status === "idle") {
         els.clockIdle.hidden = false;
         els.clockRun.classList.add("hidden");
-        els.statusDot.classList.remove("live");
     } else {
         els.clockIdle.hidden = true;
         els.startBtn.hidden = true;
         els.clockRun.classList.remove("hidden");
-        els.statusDot.classList.toggle("live", state.status === "running");
         els.controlsRunning.hidden = state.status !== "running";
         els.controlsStopped.hidden = state.status !== "stopped";
     }
