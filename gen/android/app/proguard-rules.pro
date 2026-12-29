@@ -1,5 +1,6 @@
 # Flare runtime classes accessed from native/Rust via JNI.
 -keep class com.flare.runtime.FlareShortcuts { *; }
+-keep class com.flare.runtime.FlareStepCounter { *; }
 -keep class com.flare.runtime.FlareWindows { *; }
 -keep class com.flare.runtime.ShortcutPinReceiver { *; }
 

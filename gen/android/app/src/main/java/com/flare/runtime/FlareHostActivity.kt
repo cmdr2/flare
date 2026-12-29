@@ -8,6 +8,16 @@ import androidx.core.view.WindowInsetsCompat
 
 /** Shared edge-to-edge setup for activities that host Flare webview windows. */
 abstract class FlareHostActivity : TauriActivity() {
+    override fun onResume() {
+        super.onResume()
+        FlareWindows.setForeground(this)
+    }
+
+    override fun onPause() {
+        FlareWindows.clearForeground(this)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

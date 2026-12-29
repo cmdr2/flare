@@ -28,6 +28,10 @@
                 <section id="tab-clock" class="tab-panel active">
                     <div class="timer-display">
                         <div id="total-time" class="total-time">0:00.0</div>
+                        <div class="live-pace hidden" id="live-pace">
+                            <span id="live-pace-value" class="live-pace-value">--:--</span>
+                            <span class="live-pace-unit">min/km</span>
+                        </div>
                         <div class="lane-rule"></div>
                     </div>
 
@@ -67,6 +71,41 @@
                                         value="1000"
                                     />
                                 </div>
+                            </div>
+                            <div class="setting-group">
+                                <label class="setting-label" for="stride-length-input">Stride length</label>
+                                <div class="setting-input-row">
+                                    <input
+                                        type="number"
+                                        id="stride-length-input"
+                                        inputmode="decimal"
+                                        min="0.4"
+                                        max="2.5"
+                                        step="0.01"
+                                        value="1.05"
+                                    />
+                                    <span class="unit">m / step</span>
+                                </div>
+                                <div class="setting-hint">
+                                    Distance covered per step, used with step cadence to estimate live pace.
+                                    Typical running: 1.0&ndash;1.2 m.
+                                </div>
+                                <label class="setting-toggle" for="auto-calibrate-input">
+                                    <input type="checkbox" id="auto-calibrate-input" checked />
+                                    <span>Auto-calibrate from laps</span>
+                                </label>
+                                <div class="setting-hint">
+                                    Press Lap at the end of a known distance to update stride from the steps
+                                    counted during that lap.
+                                </div>
+                                <div class="setting-hint steps-status" id="steps-status"></div>
+                                <button
+                                    id="steps-permission-btn"
+                                    class="btn-outline btn-small hidden"
+                                    type="button"
+                                >
+                                    Allow motion access
+                                </button>
                             </div>
                         </div>
                     </details>

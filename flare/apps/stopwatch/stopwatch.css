@@ -127,6 +127,29 @@ main {
     color: var(--text);
     letter-spacing: -0.02em;
 }
+.live-pace {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 10px;
+}
+.live-pace-value {
+    font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(1.45rem, 5.5vw, 1.9rem);
+    line-height: 1.1;
+    color: var(--teal);
+    letter-spacing: -0.01em;
+}
+.live-pace-unit {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
 .lane-rule {
     width: 64px;
     height: 3px;
@@ -396,6 +419,7 @@ button:active {
     border: 1px solid var(--hairline);
     border-radius: var(--radius);
     overflow: hidden;
+    flex-shrink: 0;
 }
 .settings-panel summary {
     list-style: none;
@@ -469,6 +493,31 @@ button:active {
     color: var(--text-faint);
     margin-top: 8px;
     line-height: 1.4;
+}
+.setting-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 14px;
+    font-size: 0.85rem;
+    color: var(--text);
+    cursor: pointer;
+}
+.setting-toggle input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+.steps-status:empty {
+    display: none;
+}
+.btn-small {
+    flex: none;
+    margin-top: 12px;
+    padding: 10px 16px;
+    font-size: 0.85rem;
+    border-radius: 12px;
 }
 .saved-msg {
     display: inline-block;

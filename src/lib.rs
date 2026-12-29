@@ -3,6 +3,7 @@ mod android;
 mod fs;
 mod http;
 mod platform;
+mod sensors;
 mod shortcuts;
 
 use fs::{FlareRoot, FsError};
@@ -558,6 +559,11 @@ pub fn run() {
             flare_storage_status,
             flare_request_storage_permission,
             flare_take_pending_urls,
+            sensors::flare_steps_status,
+            sensors::flare_steps_request_permission,
+            sensors::flare_steps_start,
+            sensors::flare_steps_stop,
+            sensors::flare_steps_read,
             http::flare_http_request,
         ]);
 

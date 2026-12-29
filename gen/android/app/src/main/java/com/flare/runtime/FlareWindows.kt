@@ -25,6 +25,7 @@ object FlareWindows {
     private val pendingLabels = ArrayDeque<String>()
     private val activities = HashMap<String, WeakReference<Activity>>()
     private var mainActivity: WeakReference<Activity>? = null
+    private var foreground: WeakReference<Activity>? = null
     private var mainLabel: String? = null
     private var mainClaimed = false
 
@@ -121,6 +122,9 @@ object FlareWindows {
     }
 
     private fun unregisterLocked(activity: Activity) {
+        if (foreground?.get() === activity) {
+            foreground = null
+        }
         val iterator = activities.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
@@ -130,6 +134,47 @@ object FlareWindows {
                 iterator.remove()
             }
         }
+    }
+
+    // -- Foreground activity -------------------------------------------------
+
+    @JvmStatic
+    @Synchronized
+    fun setForeground(activity: Activity) {
+        foreground = WeakReference(activity)
+    }
+
+    @JvmStatic
+    @Synchronized
+    fun clearForeground(activity: Activity) {
+        if (foreground?.get() === activity) {
+            foreground = null
+        }
+    }
+
+    /**
+     * Returns the Flare activity that is currently in the foreground, falling
+     * back to any live window activity. Used for runtime permission requests.
+     */
+    @JvmStatic
+    @Synchronized
+    fun currentActivity(): Activity? {
+        val resumed = foreground?.get()
+        if (resumed != null && !resumed.isFinishing && !resumed.isDestroyed) {
+            return resumed
+        }
+        foreground = null
+        val iterator = activities.values.iterator()
+        while (iterator.hasNext()) {
+            val activity = iterator.next().get()
+            if (activity == null) {
+                iterator.remove()
+            } else if (!activity.isFinishing && !activity.isDestroyed) {
+                return activity
+            }
+        }
+        val main = mainActivity?.get()
+        return if (main != null && !main.isFinishing && !main.isDestroyed) main else null
     }
 
     // -- Actions -------------------------------------------------------------
