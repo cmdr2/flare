@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["custom-protocol"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 percent-encoding = "2"
@@ -35,11 +35,12 @@ windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Prop
 jni = "0.21"
 ndk-context = "0.1"
 
+# Release-only project: the dev profile is unused, but keep it small in case an
+# IDE or a stray `cargo check` creates artifacts.
 [profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
 debug = false
+incremental = false
+strip = true
 
 [profile.release]
 opt-level = 3

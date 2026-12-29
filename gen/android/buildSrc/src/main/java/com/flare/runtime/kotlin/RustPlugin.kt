@@ -47,7 +47,7 @@ open class RustPlugin : Plugin<Project> {
         }
 
         afterEvaluate {
-            for (profile in listOf("debug", "release")) {
+            for (profile in listOf("release")) {
                 val profileCapitalized = profile.replaceFirstChar { it.uppercase() }
                 val buildTask = tasks.maybeCreate(
                     "rustBuildUniversal$profileCapitalized",

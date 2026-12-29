@@ -4,10 +4,13 @@
   "version": "0.1.6",
   "scripts": {
     "tauri": "tauri",
-    "dev": "tauri dev",
+    "prebuild": "node scripts/clean.mjs",
     "build": "tauri build",
-    "android:dev": "tauri android dev",
-    "android:build": "tauri android build"
+    "preandroid:build": "node scripts/clean.mjs",
+    "android:build": "tauri android build",
+    "check": "cargo check --release --target-dir target/check",
+    "sweep": "node scripts/clean.mjs --sweep",
+    "clean": "node scripts/clean.mjs --all"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"

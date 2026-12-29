@@ -18,11 +18,30 @@ In the Flare root (and in URLs):
 - `/libs/...` — shared libraries (e.g. `/libs/flare/fs.js`, `/libs/codemirror.js`)
 - `/home/...` — user data
 
+## Builds
+
+Release builds only (no `dev` scripts). Every build script first runs
+`scripts/clean.mjs`, which removes debug artifacts and full-cleans `target/`
+when it grows past 4.5 GB. `npm run check` builds into its own `target/check`
+directory so compile checks never invalidate the release build cache (Cargo
+does not garbage-collect superseded artifact generations).
+
+```bash
+npm run build          # Windows release
+npm run android:build  # Android release
+npm run check          # cargo check --release (target/check dir)
+npm run sweep          # prune cargo artifacts older than 7 days
+npm run clean          # full clean (target/ + Android build outputs)
+node scripts/clean.mjs --report   # show target/ sizes
+```
+
+See `AGENTS.md` for the release-only build rules.
+
 ## Windows
 
 ```bash
 npm install
-npm run dev      # or: npm run build
+npm run build
 ```
 
 - Deep links: `flare://apps/carbon/` (or shorthand `flare://carbon/`).
@@ -42,7 +61,7 @@ The Android project lives in `gen/android` with:
 - Launcher taps (`MainActivity` re-launch) open/focus the Flare app window
 
 ```bash
-npm run android:dev     # or: npm run android:build
+npm run android:build
 ```
 
 On first launch without All Files Access, a built-in permission page opens `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`; pending deep links (or Explorer if none) open once access is granted.
