@@ -1,6 +1,6 @@
 [package]
 name = "flare"
-version = "0.1.5"
+version = "0.1.6"
 description = "Flare local web runtime"
 edition = "2021"
 
