@@ -314,7 +314,9 @@ function recordLap(allowCalibrate = true) {
 
     const stats = computeLapStats(state.currentRun);
     const lastIndex = stats.length - 1;
-    els.lapsList.insertAdjacentHTML("afterbegin", lapRowHTML(lastIndex, stats[lastIndex]));
+    // Newest lap goes at the bottom, and keep it scrolled into view.
+    els.lapsList.insertAdjacentHTML("beforeend", lapRowHTML(lastIndex, stats[lastIndex]));
+    els.lapsList.scrollTop = els.lapsList.scrollHeight;
     return stats[lastIndex];
 }
 
