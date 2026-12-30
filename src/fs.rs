@@ -428,11 +428,9 @@ pub async fn flare_fs_read(
     .map_err(|e| FsError::new("EIO", e.to_string(), None))?
 }
 
-#[tauri::command]
-pub async fn flare_fs_write(
-    state: State<'_, FlareRoot>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Stats, FsError> {
+fn parse_write_request(
+    request: &tauri::ipc::Request<'_>,
+) -> Result<(String, Option<u32>, Vec<u8>), FsError> {
     let header_path = request
         .headers()
         .get("x-flare-path")
@@ -462,6 +460,15 @@ pub async fn flare_fs_write(
             }
         }
     };
+    Ok((path, mode, data))
+}
+
+#[tauri::command]
+pub async fn flare_fs_write(
+    state: State<'_, FlareRoot>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Stats, FsError> {
+    let (path, mode, data) = parse_write_request(&request)?;
 
     let root = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -511,6 +518,50 @@ pub async fn flare_fs_write(
         if let Err(err) = write_result {
             let _ = stdfs::remove_file(&tmp_path);
             return Err(err);
+        }
+
+        let meta = stdfs::symlink_metadata(&resolved).map_err(|e| map_io(&e, Some(&path)))?;
+        Ok(stats_from(&meta))
+    })
+    .await
+    .map_err(|e| FsError::new("EIO", e.to_string(), None))?
+}
+
+#[tauri::command]
+pub async fn flare_fs_append(
+    state: State<'_, FlareRoot>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Stats, FsError> {
+    let (path, mode, data) = parse_write_request(&request)?;
+
+    let root = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = root.resolve(&path)?;
+        root.ensure_not_root(&resolved, &path)?;
+        if let Ok(meta) = stdfs::symlink_metadata(&resolved) {
+            if meta.is_dir() {
+                return Err(FsError::new("EISDIR", "path is a directory", Some(&path)));
+            }
+        }
+        let parent = resolved
+            .parent()
+            .ok_or_else(|| FsError::new("EACCES", "cannot modify flare root", Some(&path)))?
+            .to_path_buf();
+        stdfs::create_dir_all(&parent).map_err(|e| map_io(&e, Some(&path)))?;
+
+        let existed = stdfs::symlink_metadata(&resolved).is_ok();
+        let mut file = stdfs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&resolved)
+            .map_err(|e| map_io(&e, Some(&path)))?;
+        file.write_all(&data).map_err(|e| map_io(&e, Some(&path)))?;
+        file.flush().map_err(|e| map_io(&e, Some(&path)))?;
+        drop(file);
+        if let Some(m) = mode {
+            if !existed {
+                let _ = apply_mode(&resolved, m);
+            }
         }
 
         let meta = stdfs::symlink_metadata(&resolved).map_err(|e| map_io(&e, Some(&path)))?;

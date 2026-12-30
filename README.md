@@ -115,7 +115,12 @@ Feature modules:
   `stop()`, and `subscribe(({ steps, timestamp }) => …)` where `steps` counts
   steps in the current sensor session and `timestamp` is wall-clock ms since the
   Unix epoch. The runtime keeps the sensor sampling window to itself; apps just
-  receive step events.
+  receive step events. `observe(fn)` is a diagnostic hook that receives raw
+  `flare_steps_read` poll results (timing metadata, raw samples, errors).
+- `probe.js` — temporary instrumentation bridge: `start()`, `stop()`, `read()`,
+  `subscribe(fn)`. Streams accelerometer / rotation-vector / step-detector
+  samples plus screen on/off, user-present, activity resume/pause and power
+  state, each tagged with sensor and callback timestamps.
 - `shortcuts.js` — app listing and launcher shortcuts: `apps()`, `list()`,
   `install(app)`, `uninstall(app)`.
 - `fetch.js` — Web Fetch compatible cross-origin proxy; apps opt in with

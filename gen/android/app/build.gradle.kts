@@ -26,6 +26,13 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
     buildTypes {
+        // The Tauri CLI looks this block up to configure Android builds, but
+        // debug variants are disabled below: Flare only ships release builds.
+        getByName("debug") {
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
+            isDebuggable = false
+            isMinifyEnabled = false
+        }
         getByName("release") {
             optimization {
                enable = true

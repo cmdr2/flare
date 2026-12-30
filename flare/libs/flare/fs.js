@@ -243,23 +243,12 @@ export class FlareFS {
     async appendFile(path, data, opts) {
         assertPath(path);
         const { encoding, mode } = writeOptions(opts, data);
-        const addition = dataToBytes(data, encoding, path);
-        let existing = new Uint8Array(0);
-        try {
-            existing = responseToBytes(await call('flare_fs_read', { path }, path));
-        } catch (err) {
-            if (!err || err.code !== 'ENOENT') {
-                throw err;
-            }
-        }
-        const bytes = new Uint8Array(existing.length + addition.length);
-        bytes.set(existing, 0);
-        bytes.set(addition, existing.length);
+        const bytes = dataToBytes(data, encoding, path);
         const headers = { 'x-flare-path': encodeURIComponent(path) };
         if (mode !== undefined) {
             headers['x-flare-mode'] = String(mode);
         }
-        await call('flare_fs_write', bytes, path, { headers });
+        await call('flare_fs_append', bytes, path, { headers });
     }
 
     async unlink(path) {

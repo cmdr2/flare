@@ -12,10 +12,12 @@ abstract class FlareHostActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         FlareWindows.setForeground(this)
+        FlareProbe.noteLifecycle("resume")
     }
 
     override fun onPause() {
         FlareWindows.clearForeground(this)
+        FlareProbe.noteLifecycle("pause")
         super.onPause()
     }
 

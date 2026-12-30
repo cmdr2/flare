@@ -1,8 +1,11 @@
 import { fs } from "/libs/flare/fs.js";
 import { steps } from "/libs/flare/steps.js";
+import { probe } from "/libs/flare/probe.js";
+import { TelemetryRecorder } from "/apps/stopwatch/telemetry.js";
 
 // ---------------- Filesystem layout ----------------
 // /home/.stopwatch/runs/<run_guid>.json
+// /home/.stopwatch/runs/<run_guid>.telemetry.jsonl  (instrumentation sidecar)
 const HOME_DIR = "/home";
 const DATA_DIR = "/home/.stopwatch";
 const RUNS_DIR = "/home/.stopwatch/runs";
@@ -39,6 +42,25 @@ async function writeJSON(path, value) {
 async function saveRun(run) {
     await writeJSON(`${RUNS_DIR}/${run.id}.json`, run);
     els.runsEmpty.classList.add("hidden");
+}
+
+// ---------------- Telemetry (companion sidecar) ----------------
+// Raw instrumentation for offline analysis: step sensor samples and poll
+// diagnostics, native sensor batches (accelerometer / rotation / step
+// detector), screen-lock / focus / lifecycle events, timer stalls, settings
+// changes, every live pace estimate and every lap/calibration event.
+// Stored as NDJSON (one JSON object per line) next to the run file.
+function telemetryPath(runId) {
+    return `${RUNS_DIR}/${runId}.telemetry.jsonl`;
+}
+
+function tlog(obj) {
+    if (!state.telemetry) return;
+    state.telemetry.record(obj);
+}
+
+function round2(v) {
+    return Number.isFinite(v) ? Math.round(v * 100) / 100 : null;
 }
 
 async function loadAllRuns() {
@@ -229,6 +251,13 @@ const state = {
     lastPaceUpdateMs: null,
     lastSessionSteps: 0,
     lapStartSteps: 0,
+    // telemetry
+    telemetry: null,
+    telemetryStepsUnsub: null,
+    probeUnsub: null,
+    heartbeatTimer: null,
+    lastTickWall: null,
+    lastTickPerf: null,
 };
 
 // ---------------- Elements ----------------
@@ -303,19 +332,42 @@ function recordLap(allowCalibrate = true) {
     const lapTime = now - state.lastLapStart;
     const lapSteps = Math.max(0, Math.round(state.lastSessionSteps - state.lapStartSteps));
     state.lapStartSteps = state.lastSessionSteps;
+    const strideBefore = state.strideLength;
 
     // Persist only the lap time; step counts stay in memory for live pace
     // and stride calibration so the run JSON stays small.
     state.currentRun.laps.push({ lapTime });
     state.lastLapStart = now;
 
+    let calibration = null;
     if (allowCalibrate && lapSteps > 0) {
-        maybeCalibrateStride(lapTime, lapSteps);
+        calibration = maybeCalibrateStride(lapTime, lapSteps);
     }
     updateLiveDistance();
 
     const stats = computeLapStats(state.currentRun);
     const lastIndex = stats.length - 1;
+    tlog({
+        type: "lap",
+        index: lastIndex,
+        allowCalibrate,
+        lapTime,
+        lapSteps,
+        cumSteps: state.lastSessionSteps,
+        lapDistance: state.currentRun.lapDistance,
+        lapStartSteps: state.lapStartSteps,
+        strideBefore,
+        strideAfter: state.strideLength,
+        calibration,
+        autoCalibrate: state.autoCalibrate,
+        distanceM: computeCurrentDistanceM(),
+        cumulativeTime: stats[lastIndex].cumulativeTime,
+        avgPace: stats[lastIndex].pace,
+        visibility: document.visibilityState,
+        focus: document.hasFocus(),
+    });
+    if (calibration && calibration.applied) state.telemetry?.flush();
+
     // Newest lap goes at the bottom, and keep it scrolled into view.
     els.lapsList.insertAdjacentHTML("beforeend", lapRowHTML(lastIndex, stats[lastIndex]));
     els.lapsList.scrollTop = els.lapsList.scrollHeight;
@@ -323,19 +375,39 @@ function recordLap(allowCalibrate = true) {
 }
 
 function maybeCalibrateStride(lapTime, lapSteps) {
-    if (!state.autoCalibrate) return;
-    if (lapTime < CALIBRATION_MIN_LAP_MS || lapSteps < CALIBRATION_MIN_STEPS) return;
+    if (!state.autoCalibrate) {
+        return { applied: false, reason: "auto_calibrate_off" };
+    }
+    if (lapTime < CALIBRATION_MIN_LAP_MS || lapSteps < CALIBRATION_MIN_STEPS) {
+        return { applied: false, reason: "below_min", lapTime, lapSteps };
+    }
     const stride = state.lapDistance / lapSteps;
-    if (!Number.isFinite(stride)) return;
+    if (!Number.isFinite(stride)) {
+        return { applied: false, reason: "not_finite", lapTime, lapSteps };
+    }
     // Ignore implausible values (e.g. a mis-timed or mis-configured lap).
-    if (stride < MIN_STRIDE_M || stride > MAX_STRIDE_M) return;
-    setStrideLength(stride);
+    if (stride < MIN_STRIDE_M || stride > MAX_STRIDE_M) {
+        return { applied: false, reason: "out_of_range", stride, lapTime, lapSteps };
+    }
+    setStrideLength(stride, "calibration");
+    return { applied: true, stride, lapTime, lapSteps };
 }
 
-function setStrideLength(v) {
+function setStrideLength(v, source = "input") {
+    const before = state.strideLength;
     state.strideLength = clampStride(v);
     els.strideLengthInput.value = state.strideLength;
     saveStrideLengthSetting(state.strideLength);
+    if (source !== "calibration") {
+        tlog({
+            type: "setting",
+            name: "strideLength",
+            before,
+            after: state.strideLength,
+            raw: v,
+            source,
+        });
+    }
     updateLiveDistance();
 }
 
@@ -383,10 +455,16 @@ function onStepEvent(event) {
             state.stepEvents.splice(0, state.stepEvents.length - 512);
         }
     }
-    refreshPace();
+    tlog({
+        type: "step",
+        t: event.timestamp,
+        steps: event.steps,
+        sessionSteps: state.lastSessionSteps,
+    });
+    refreshPace("step");
 }
 
-function refreshPace() {
+function refreshPace(trigger = "timer") {
     updateLiveDistance();
     const now = Date.now();
     const cutoff = now - PACE_WINDOW_MS;
@@ -394,28 +472,65 @@ function refreshPace() {
         state.stepEvents.shift();
     }
     const cadence = computeCadence(state.stepEvents, now);
+    const smoothedBefore = state.smoothedCadence;
+    const perfNow = performance.now();
+    let dt = null;
+    let alpha = null;
+    let speed = null;
+    let paceSecPerKm = null;
     if (cadence == null) {
         state.smoothedCadence = null;
         state.lastPaceUpdateMs = null;
         setLivePaceText("--:--");
-        return;
-    }
-    const perfNow = performance.now();
-    if (state.smoothedCadence == null || state.lastPaceUpdateMs == null) {
-        state.smoothedCadence = cadence;
     } else {
-        const dt = Math.min(2000, Math.max(0, perfNow - state.lastPaceUpdateMs));
-        const alpha = 1 - Math.exp(-dt / PACE_SMOOTH_TAU_MS);
-        state.smoothedCadence += alpha * (cadence - state.smoothedCadence);
-    }
-    state.lastPaceUpdateMs = perfNow;
+        if (state.smoothedCadence == null || state.lastPaceUpdateMs == null) {
+            state.smoothedCadence = cadence;
+        } else {
+            dt = Math.min(2000, Math.max(0, perfNow - state.lastPaceUpdateMs));
+            alpha = 1 - Math.exp(-dt / PACE_SMOOTH_TAU_MS);
+            state.smoothedCadence += alpha * (cadence - state.smoothedCadence);
+        }
+        state.lastPaceUpdateMs = perfNow;
 
-    const speed = (state.smoothedCadence / 60) * state.strideLength; // m/s
-    if (Number.isFinite(speed) && speed > 0.1) {
-        setLivePaceText(formatPace(1000 / speed));
-    } else {
-        setLivePaceText("--:--");
+        speed = (state.smoothedCadence / 60) * state.strideLength; // m/s
+        if (Number.isFinite(speed) && speed > 0.1) {
+            paceSecPerKm = 1000 / speed;
+            setLivePaceText(formatPace(paceSecPerKm));
+        } else {
+            setLivePaceText("--:--");
+        }
     }
+
+    const events = state.stepEvents;
+    const first = events.length > 0 ? events[0] : null;
+    const last = events.length > 0 ? events[events.length - 1] : null;
+    tlog({
+        type: "est",
+        trigger,
+        now,
+        bufN: events.length,
+        bufFirstT: first ? first.t : null,
+        bufFirstSteps: first ? first.steps : null,
+        bufLastT: last ? last.t : null,
+        bufLastSteps: last ? last.steps : null,
+        span: first && last ? last.t - first.t : null,
+        intervals: first && last ? last.steps - first.steps : null,
+        cadence: round2(cadence),
+        smoothedBefore: round2(smoothedBefore),
+        smoothed: round2(state.smoothedCadence),
+        lastPaceUpdateMs: state.lastPaceUpdateMs,
+        dt,
+        alpha,
+        stride: state.strideLength,
+        speed,
+        paceSecPerKm,
+        distanceM: computeCurrentDistanceM(),
+        sessionSteps: state.lastSessionSteps,
+        stepsSinceLap: Math.max(0, state.lastSessionSteps - state.lapStartSteps),
+        laps: state.currentRun && Array.isArray(state.currentRun.laps) ? state.currentRun.laps.length : 0,
+        visibility: document.visibilityState,
+        focus: document.hasFocus(),
+    });
 }
 
 function stopPaceTimer() {
@@ -427,6 +542,14 @@ function stopPaceTimer() {
 
 async function refreshStepsStatus() {
     const status = await steps.status();
+    tlog({
+        type: "stepsStatus",
+        available: status.available,
+        permission: status.permission,
+        running: status.running,
+        sensor: status.sensor ?? null,
+        reason: status.reason ?? null,
+    });
     if (!status.available) {
         els.stepsStatus.textContent =
             "Live pace needs the phone's step counter, which is only available on Android.";
@@ -443,9 +566,16 @@ async function refreshStepsStatus() {
 
 async function startSensorNow() {
     if (state.status !== "running" || state.stepsRunning) return;
+    tlog({ type: "event", name: "sensor_start" });
     try {
         await steps.start();
     } catch (err) {
+        tlog({
+            type: "event",
+            name: "sensor_start_failed",
+            message: err && err.message ? err.message : String(err),
+            code: err && err.code ? err.code : null,
+        });
         await refreshStepsStatus();
         return;
     }
@@ -462,7 +592,8 @@ async function startSensorNow() {
     resetLivePace();
     state.stepsUnsubscribe = steps.subscribe(onStepEvent);
     stopPaceTimer();
-    state.paceTimer = setInterval(refreshPace, PACE_POLL_MS);
+    state.paceTimer = setInterval(() => refreshPace("timer"), PACE_POLL_MS);
+    tlog({ type: "event", name: "sensor_started" });
 }
 
 async function ensureStepSensor() {
@@ -472,6 +603,7 @@ async function ensureStepSensor() {
 
     if (status.permission !== "granted") {
         const permission = await steps.requestPermission();
+        tlog({ type: "event", name: "permission_result", permission });
         if (state.status !== "running") return;
         status = await refreshStepsStatus();
         if (permission !== "granted") return;
@@ -481,6 +613,7 @@ async function ensureStepSensor() {
 }
 
 function stopStepSensor() {
+    tlog({ type: "event", name: "sensor_stop_request", running: state.stepsRunning });
     stopPaceTimer();
     if (state.stepsUnsubscribe) {
         state.stepsUnsubscribe();
@@ -491,6 +624,210 @@ function stopStepSensor() {
         state.stepsRunning = false;
         Promise.resolve(steps.stop()).catch(() => {});
     }
+}
+
+// ---------------- Telemetry plumbing ----------------
+function onStepsPoll(info) {
+    const rec = {
+        type: "poll",
+        durMs: Math.round(info.durationMs * 10) / 10,
+        ok: !info.error,
+    };
+    if (info.error) rec.error = info.error;
+    const data = info.data;
+    if (data) {
+        rec.running = data.running === true;
+        rec.nowMs = data.nowMs;
+        rec.sessionSteps = data.sessionSteps;
+        rec.dropped = data.dropped;
+        const samples = Array.isArray(data.samples) ? data.samples : [];
+        rec.count = samples.length;
+        if (samples.length > 0) rec.samples = samples;
+    }
+    tlog(rec);
+}
+
+function onProbeBatch(info) {
+    if (!state.telemetry) return;
+    const rec = {
+        type: "probe",
+        durMs: Math.round(info.durationMs * 10) / 10,
+    };
+    if (info.error) rec.error = info.error;
+    const d = info.data;
+    if (d) {
+        rec.nowMs = d.nowMs;
+        rec.running = d.running === true;
+        rec.state = [
+            d.interactive ? 1 : 0,
+            d.keyguard ? 1 : 0,
+            d.idle ? 1 : 0,
+            d.powerSave ? 1 : 0,
+        ];
+        if (d.rotationSensor) rec.rotSensor = d.rotationSensor;
+        rec.reg = [d.accel ? 1 : 0, d.rot ? 1 : 0, d.detector ? 1 : 0];
+        if (Array.isArray(d.events) && d.events.length > 0) rec.events = d.events;
+        if (Array.isArray(d.accelSamples) && d.accelSamples.length > 0) {
+            rec.accel = d.accelSamples;
+        }
+        if (Array.isArray(d.rotSamples) && d.rotSamples.length > 0) rec.rot = d.rotSamples;
+        if (Array.isArray(d.detectorSamples) && d.detectorSamples.length > 0) {
+            rec.detector = d.detectorSamples;
+        }
+        if (d.dropped) {
+            const dropped = d.dropped;
+            if (dropped.events || dropped.accel || dropped.rot || dropped.detector) {
+                rec.dropped = dropped;
+            }
+        }
+    }
+    tlog(rec);
+}
+
+async function startProbe() {
+    try {
+        const ok = await probe.start();
+        tlog({ type: "event", name: "probe_start", ok });
+    } catch (err) {
+        tlog({
+            type: "event",
+            name: "probe_start_failed",
+            message: err && err.message ? err.message : String(err),
+        });
+        return;
+    }
+    if (state.status === "running" && !state.probeUnsub) {
+        state.probeUnsub = probe.subscribe(onProbeBatch);
+    }
+}
+
+async function finalizeProbe() {
+    if (state.probeUnsub) {
+        state.probeUnsub();
+        state.probeUnsub = null;
+    }
+    try {
+        await probe.stop();
+    } catch (err) {
+        // ignore
+    }
+    // Drain whatever was buffered (including the probe_stop event).
+    try {
+        const data = await probe.read();
+        const now = performance.now();
+        onProbeBatch({
+            wallNow: Date.now(),
+            perfNow: now,
+            startWall: Date.now(),
+            startPerf: now,
+            durationMs: 0,
+            error: null,
+            data,
+        });
+    } catch (err) {
+        // ignore
+    }
+    tlog({ type: "event", name: "probe_stopped" });
+}
+
+function startHeartbeat() {
+    stopHeartbeat();
+    state.lastTickWall = Date.now();
+    state.lastTickPerf = performance.now();
+    state.heartbeatTimer = setInterval(() => {
+        const wall = Date.now();
+        const perf = performance.now();
+        const dw = wall - state.lastTickWall;
+        const dp = perf - state.lastTickPerf;
+        state.lastTickWall = wall;
+        state.lastTickPerf = perf;
+        let distanceM = null;
+        if (state.status === "running") {
+            try {
+                distanceM = computeCurrentDistanceM();
+            } catch (err) {
+                distanceM = null;
+            }
+        }
+        tlog({
+            type: "tick",
+            dw,
+            dp,
+            visibility: document.visibilityState,
+            focus: document.hasFocus(),
+            status: state.status,
+            buffer: state.stepEvents.length,
+            sessionSteps: state.lastSessionSteps,
+            smoothed: round2(state.smoothedCadence),
+            stride: state.strideLength,
+            distanceM,
+        });
+    }, PACE_POLL_MS);
+}
+
+function stopHeartbeat() {
+    if (state.heartbeatTimer !== null) {
+        clearInterval(state.heartbeatTimer);
+        state.heartbeatTimer = null;
+    }
+}
+
+function startTelemetry(run) {
+    const rec = new TelemetryRecorder(telemetryPath(run.id));
+    state.telemetry = rec;
+    const meta = {
+        type: "meta",
+        version: 1,
+        runId: run.id,
+        startTime: run.startTime,
+        lapDistance: run.lapDistance,
+        strideLength: state.strideLength,
+        autoCalibrate: state.autoCalibrate,
+        userAgent: navigator.userAgent || null,
+        platform: navigator.platform || null,
+        language: navigator.language || null,
+        timezoneOffsetMin: new Date(run.startTime).getTimezoneOffset(),
+        screen: {
+            width: window.screen.width,
+            height: window.screen.height,
+            dpr: window.devicePixelRatio,
+        },
+        visibility: document.visibilityState,
+        focus: document.hasFocus(),
+        model: {
+            paceWindowMs: PACE_WINDOW_MS,
+            pacePollMs: PACE_POLL_MS,
+            paceMinSpanMs: PACE_MIN_SPAN_MS,
+            paceSmoothTauMs: PACE_SMOOTH_TAU_MS,
+            calibrationMinLapMs: CALIBRATION_MIN_LAP_MS,
+            calibrationMinSteps: CALIBRATION_MIN_STEPS,
+            minStrideM: MIN_STRIDE_M,
+            maxStrideM: MAX_STRIDE_M,
+            defaultStrideM: DEFAULT_STRIDE_M,
+            maxStepEvents: 512,
+        },
+    };
+    rec.start(meta);
+    if (!state.telemetryStepsUnsub) {
+        state.telemetryStepsUnsub = steps.observe(onStepsPoll);
+    }
+    return rec;
+}
+
+async function closeTelemetry(extra) {
+    const rec = state.telemetry;
+    if (state.telemetryStepsUnsub) {
+        state.telemetryStepsUnsub();
+        state.telemetryStepsUnsub = null;
+    }
+    if (!rec) return;
+    const finalRecord = { type: "final", ...rec.stats(), ...(extra || {}) };
+    try {
+        await rec.close(finalRecord);
+    } catch (err) {
+        console.error("telemetry: close failed", err);
+    }
+    if (state.telemetry === rec) state.telemetry = null;
 }
 
 async function persistCurrentRun() {
@@ -515,14 +852,19 @@ els.startBtn.addEventListener("click", async () => {
     els.totalTime.textContent = formatClockMs(0);
     resetLivePace();
     showClockState();
+    startTelemetry(state.currentRun);
+    tlog({ type: "event", name: "start" });
+    startHeartbeat();
     await persistCurrentRun();
     state.rafId = requestAnimationFrame(tick);
+    startProbe().catch(() => {});
     ensureStepSensor().catch(() => {});
 });
 
 els.lapBtn.addEventListener("click", async () => {
     if (state.status !== "running") return;
     recordLap();
+    if (state.telemetry) state.telemetry.flush();
     await persistCurrentRun();
 });
 
@@ -535,11 +877,35 @@ els.stopBtn.addEventListener("click", async () => {
     state.status = "stopped";
     els.totalTime.textContent = formatClockMs(finalStat.cumulativeTime);
     showClockState();
+    tlog({
+        type: "event",
+        name: "stop",
+        cumulativeTime: finalStat.cumulativeTime,
+    });
+    stopHeartbeat();
+    await finalizeProbe();
     await persistCurrentRun();
+    await closeTelemetry({
+        reason: "stop",
+        cumulativeTime: finalStat.cumulativeTime,
+        laps: state.currentRun ? state.currentRun.laps.length : 0,
+        sessionSteps: state.lastSessionSteps,
+        distanceM: computeCurrentDistanceM(),
+        strideLength: state.strideLength,
+    });
 });
 
 els.resetBtn.addEventListener("click", () => {
     stopStepSensor();
+    stopHeartbeat();
+    if (state.probeUnsub) {
+        state.probeUnsub();
+        state.probeUnsub = null;
+    }
+    Promise.resolve(probe.stop()).catch(() => {});
+    if (state.telemetry) {
+        closeTelemetry({ reason: "reset" }).catch(() => {});
+    }
     state.currentRun = null;
     state.lastLapStart = null;
     state.lastSessionSteps = 0;
@@ -631,17 +997,21 @@ els.lapDistanceInput.addEventListener("change", () => {
     let v = parseInt(els.lapDistanceInput.value, 10);
     if (!v || v < 1) v = DEFAULT_LAP_DISTANCE_M;
     els.lapDistanceInput.value = v;
+    const before = state.lapDistance;
     state.lapDistance = v;
     saveLapDistanceSetting(v);
+    tlog({ type: "setting", name: "lapDistance", before, after: v });
 });
 
 els.strideLengthInput.addEventListener("change", () => {
-    setStrideLength(parseFloat(els.strideLengthInput.value));
+    setStrideLength(parseFloat(els.strideLengthInput.value), "input");
 });
 
 els.autoCalibrateInput.addEventListener("change", () => {
+    const before = state.autoCalibrate;
     state.autoCalibrate = !!els.autoCalibrateInput.checked;
     saveAutoCalibrateSetting(state.autoCalibrate);
+    tlog({ type: "setting", name: "autoCalibrate", before, after: state.autoCalibrate });
 });
 
 els.stepsPermissionBtn.addEventListener("click", async () => {
@@ -653,8 +1023,49 @@ els.stepsPermissionBtn.addEventListener("click", async () => {
     }
 });
 
+function logDocState(name) {
+    if (!state.telemetry) return;
+    tlog({
+        type: "doc",
+        name,
+        visibility: document.visibilityState,
+        hidden: document.hidden,
+        focus: document.hasFocus(),
+        status: state.status,
+    });
+}
+
+document.addEventListener("visibilitychange", () => {
+    logDocState("visibilitychange");
+    if (document.visibilityState === "hidden" && state.telemetry) {
+        state.telemetry.flush();
+    }
+});
+window.addEventListener("focus", () => logDocState("focus"));
+window.addEventListener("blur", () => logDocState("blur"));
+window.addEventListener("pageshow", () => logDocState("pageshow"));
+document.addEventListener("freeze", () => logDocState("freeze"));
+document.addEventListener("resume", () => logDocState("resume"));
+window.addEventListener("error", (e) => {
+    tlog({
+        type: "error",
+        name: "error",
+        message: String(e.message || e.error || ""),
+        source: e.filename || null,
+        line: e.lineno || null,
+        col: e.colno || null,
+    });
+});
+window.addEventListener("unhandledrejection", (e) => {
+    const reason = e.reason;
+    const message = reason && (reason.stack || reason.message) ? reason.stack || reason.message : String(reason);
+    tlog({ type: "error", name: "unhandledrejection", message });
+});
+
 window.addEventListener("pagehide", () => {
+    logDocState("pagehide");
     stopStepSensor();
+    if (state.telemetry) state.telemetry.flush();
 });
 
 // ---------------- Init ----------------

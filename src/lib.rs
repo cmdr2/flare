@@ -541,6 +541,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             fs::flare_fs_read,
             fs::flare_fs_write,
+            fs::flare_fs_append,
             fs::flare_fs_stat,
             fs::flare_fs_readdir,
             fs::flare_fs_mkdir,
@@ -564,6 +565,9 @@ pub fn run() {
             sensors::flare_steps_start,
             sensors::flare_steps_stop,
             sensors::flare_steps_read,
+            sensors::flare_probe_start,
+            sensors::flare_probe_stop,
+            sensors::flare_probe_read,
             http::flare_http_request,
         ]);
 

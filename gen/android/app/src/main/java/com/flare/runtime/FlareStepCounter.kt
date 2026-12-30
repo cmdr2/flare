@@ -9,6 +9,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONArray
@@ -30,12 +31,15 @@ import java.util.ArrayDeque
 object FlareStepCounter {
     private const val PERMISSION_REQUEST_CODE = 41701
 
-    // Only the last few seconds are needed for the pace window; keep a little
-    // extra so the web app can tolerate slower polling.
-    private const val RETENTION_NANOS = 15_000_000_000L
-    private const val MAX_SAMPLES = 256
+    // Samples are drained on every read(), so this only bounds how much data a
+    // long JS stall (e.g. screen off, throttled webview) can accumulate.
+    private const val MAX_BACKLOG = 200_000
 
-    private data class Sample(val timeNanos: Long, val totalSteps: Double)
+    private data class Sample(
+        val timeNanos: Long,
+        val receivedNanos: Long,
+        val totalSteps: Double,
+    )
 
     private val lock = Any()
     private val samples = ArrayDeque<Sample>()
@@ -46,6 +50,8 @@ object FlareStepCounter {
     private var baselineTotal: Double? = null
     private var latestTotal = 0.0
     private var detectorSteps = 0.0
+    private var sensorThread: HandlerThread? = null
+    private var droppedSamples = 0
 
     private fun sensorManager(context: Context): SensorManager? =
         context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -130,17 +136,19 @@ object FlareStepCounter {
             baselineTotal = null
             latestTotal = 0.0
             detectorSteps = 0.0
+            droppedSamples = 0
             sensorKind = kind
         }
 
         val sensorListener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val timeNanos = event.timestamp
+                val receivedNanos = SystemClock.elapsedRealtimeNanos()
                 when (event.sensor.type) {
                     Sensor.TYPE_STEP_COUNTER -> {
                         val total = event.values[0].toDouble()
                         if (total.isFinite() && total >= 0.0) {
-                            recordSample(timeNanos, total, counter = true)
+                            recordSample(timeNanos, receivedNanos, total, counter = true)
                         }
                     }
                     Sensor.TYPE_STEP_DETECTOR -> {
@@ -148,7 +156,7 @@ object FlareStepCounter {
                             detectorSteps += 1.0
                             detectorSteps
                         }
-                        recordSample(timeNanos, total, counter = false)
+                        recordSample(timeNanos, receivedNanos, total, counter = false)
                     }
                 }
             }
@@ -156,18 +164,24 @@ object FlareStepCounter {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
+        // Deliver callbacks on a dedicated thread so they keep flowing while
+        // the UI thread is idle (screen off / activity paused).
+        val thread = HandlerThread("flare-steps")
+        thread.start()
         val ok = manager.registerListener(
             sensorListener,
             sensor,
             SensorManager.SENSOR_DELAY_NORMAL,
-            Handler(Looper.getMainLooper()),
+            Handler(thread.looper),
         )
         if (!ok) {
+            thread.quitSafely()
             return false
         }
         synchronized(lock) {
             sensorManager = manager
             listener = sensorListener
+            sensorThread = thread
             registered = true
         }
         return true
@@ -177,11 +191,14 @@ object FlareStepCounter {
     fun stop() {
         val manager: SensorManager?
         val active: SensorEventListener?
+        val thread: HandlerThread?
         synchronized(lock) {
             manager = sensorManager
             active = listener
+            thread = sensorThread
             listener = null
             sensorManager = null
+            sensorThread = null
             registered = false
             sensorKind = null
         }
@@ -192,12 +209,15 @@ object FlareStepCounter {
                 // Already unregistered.
             }
         }
+        thread?.quitSafely()
     }
 
     /**
-     * Returns the recent step samples:
-     * `{ running, sessionSteps, nowMs, samples: [[timeMs, cumulativeSteps], ...] }`.
-     * Timestamps use the `SystemClock.elapsedRealtime` time base.
+     * Drains the step samples recorded since the previous read:
+     * `{ running, sessionSteps, nowMs, dropped, samples: [[timeMs, cumulativeSteps, receivedMs], ...] }`.
+     * Timestamps use the `SystemClock.elapsedRealtime` time base. `receivedMs`
+     * is when the sensor callback ran, which exposes sensor batching/delivery
+     * latency relative to the sensor event time.
      */
     @JvmStatic
     fun read(): String {
@@ -209,7 +229,6 @@ object FlareStepCounter {
         synchronized(lock) {
             json.put("running", registered)
             if (registered) {
-                pruneLocked(nowNanos)
                 val base = baselineTotal
                 if (base != null) {
                     sessionSteps = (latestTotal - base).coerceAtLeast(0.0)
@@ -218,17 +237,25 @@ object FlareStepCounter {
                     array.put(
                         JSONArray()
                             .put(sample.timeNanos / 1_000_000)
-                            .put(sample.totalSteps),
+                            .put(sample.totalSteps)
+                            .put(sample.receivedNanos / 1_000_000),
                     )
                 }
+                samples.clear()
             }
+            json.put("dropped", droppedSamples)
         }
         json.put("sessionSteps", sessionSteps)
         json.put("samples", array)
         return json.toString()
     }
 
-    private fun recordSample(timeNanos: Long, total: Double, counter: Boolean) {
+    private fun recordSample(
+        timeNanos: Long,
+        receivedNanos: Long,
+        total: Double,
+        counter: Boolean,
+    ) {
         synchronized(lock) {
             if (!registered) {
                 return
@@ -246,18 +273,11 @@ object FlareStepCounter {
                 baselineTotal = total
             }
             latestTotal = total
-            samples.addLast(Sample(timeNanos, total))
-            pruneLocked(timeNanos)
-            while (samples.size > MAX_SAMPLES) {
+            samples.addLast(Sample(timeNanos, receivedNanos, total))
+            while (samples.size > MAX_BACKLOG) {
                 samples.removeFirst()
+                droppedSamples += 1
             }
-        }
-    }
-
-    private fun pruneLocked(nowNanos: Long) {
-        val cutoff = nowNanos - RETENTION_NANOS
-        while (samples.isNotEmpty() && samples.first().timeNanos < cutoff) {
-            samples.removeFirst()
         }
     }
 }

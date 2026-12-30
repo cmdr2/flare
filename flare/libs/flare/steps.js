@@ -15,6 +15,10 @@
 //   ...
 //   unsubscribe();
 //   await steps.stop();
+//
+// For instrumentation, `steps.observe(fn)` receives every raw `flare_steps_read`
+// poll result (native timing metadata, raw samples, errors) without affecting
+// step delivery.
 
 import { FlareError, invoke, PERMISSION } from './native.js';
 
@@ -29,6 +33,7 @@ let lastEvent = null;
 let lastSampleTime = null;
 let lastEmitTimestamp = 0;
 const listeners = new Set();
+const observers = new Set();
 
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,6 +128,19 @@ function subscribe(listener) {
     };
 }
 
+// Diagnostic hook: `observer` is called with the raw result of every
+// `flare_steps_read` poll (including the native timing metadata and any error).
+// Intended for telemetry/instrumentation; it does not affect step delivery.
+function observe(observer) {
+    if (typeof observer !== 'function') {
+        throw new FlareError('EINVAL', 'observer must be a function');
+    }
+    observers.add(observer);
+    return () => {
+        observers.delete(observer);
+    };
+}
+
 function resetStream() {
     streamStarted = false;
     lastEvent = null;
@@ -152,13 +170,37 @@ async function pollTick() {
         return;
     }
     pollInFlight = true;
+    const startedWall = Date.now();
+    const startedPerf = performance.now();
+    let data = null;
+    let error = null;
     try {
-        const data = await invoke('flare_steps_read');
+        data = await invoke('flare_steps_read');
         handleSnapshot(data);
     } catch (err) {
         // Transient runtime errors are retried on the next poll.
+        error = err && err.message ? err.message : String(err);
     } finally {
+        notifyObservers({
+            wallNow: Date.now(),
+            perfNow: performance.now(),
+            startWall: startedWall,
+            startPerf: startedPerf,
+            durationMs: performance.now() - startedPerf,
+            error,
+            data
+        });
         pollInFlight = false;
+    }
+}
+
+function notifyObservers(info) {
+    for (const observer of Array.from(observers)) {
+        try {
+            observer(info);
+        } catch (err) {
+            console.error('flare: steps observer failed', err);
+        }
     }
 }
 
@@ -238,7 +280,8 @@ export const steps = {
     requestPermission,
     start,
     stop,
-    subscribe
+    subscribe,
+    observe
 };
 
 export default steps;

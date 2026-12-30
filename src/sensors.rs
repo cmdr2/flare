@@ -1,9 +1,11 @@
-//! Step-counter bridge for live pace estimation.
+//! Sensor bridges for live pace estimation and telemetry.
 //!
-//! On Android these commands forward to `com.flare.runtime.FlareStepCounter`,
+//! On Android the step commands forward to `com.flare.runtime.FlareStepCounter`,
 //! which wraps the hardware step sensor (`TYPE_STEP_COUNTER`, falling back to
-//! `TYPE_STEP_DETECTOR`) and keeps a short rolling window of step samples.
-//! Other platforms have no step sensor, so they report it as unavailable.
+//! `TYPE_STEP_DETECTOR`). The probe commands forward to
+//! `com.flare.runtime.FlareProbe`, a temporary instrumentation bridge exposing
+//! raw accelerometer / rotation / step-detector samples plus screen-lock and
+//! power state. Other platforms report these features as unavailable.
 
 use serde_json::{json, Value};
 
@@ -21,7 +23,26 @@ fn empty_read() -> Value {
         "running": false,
         "sessionSteps": 0.0,
         "nowMs": 0,
+        "dropped": 0,
         "samples": [],
+    })
+}
+
+fn empty_probe_read() -> Value {
+    json!({
+        "running": false,
+        "nowMs": 0,
+        "interactive": false,
+        "keyguard": false,
+        "idle": false,
+        "powerSave": false,
+        "accel": false,
+        "rot": false,
+        "detector": false,
+        "events": [],
+        "accelSamples": [],
+        "rotSamples": [],
+        "detectorSamples": [],
     })
 }
 
@@ -85,12 +106,52 @@ pub fn flare_steps_read() -> Value {
     }
 }
 
+#[tauri::command]
+pub fn flare_probe_start() -> Value {
+    #[cfg(target_os = "android")]
+    {
+        match android::probe_start() {
+            Ok(true) => json!({ "ok": true }),
+            Ok(false) => json!({ "ok": false, "error": "probe start returned false" }),
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        json!({ "ok": false, "error": "probe is only available on Android" })
+    }
+}
+
+#[tauri::command]
+pub fn flare_probe_stop() {
+    #[cfg(target_os = "android")]
+    {
+        let _ = android::probe_stop();
+    }
+}
+
+#[tauri::command]
+pub fn flare_probe_read() -> Value {
+    #[cfg(target_os = "android")]
+    {
+        match android::probe_read() {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|_| empty_probe_read()),
+            Err(_) => empty_probe_read(),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        empty_probe_read()
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use jni::objects::{GlobalRef, JObject, JString, JValue};
     use jni::JavaVM;
 
-    const CLASS: &str = "com.flare.runtime.FlareStepCounter";
+    const STEP_CLASS: &str = "com.flare.runtime.FlareStepCounter";
+    const PROBE_CLASS: &str = "com.flare.runtime.FlareProbe";
 
     fn with_env<R>(
         callback: impl for<'a, 'local> FnOnce(
@@ -120,13 +181,14 @@ mod android {
     fn load_class<'local>(
         env: &mut jni::JNIEnv<'local>,
         context: &JObject<'local>,
+        class: &str,
     ) -> Result<GlobalRef, jni::errors::Error> {
         // Resolve through the app's class loader: the call may run on a native
         // thread whose FindClass only sees the boot classpath.
         let loader = env
             .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
             .l()?;
-        let class_name = env.new_string(CLASS)?;
+        let class_name = env.new_string(class)?;
         let class_obj = env
             .call_method(
                 &loader,
@@ -140,7 +202,7 @@ mod android {
 
     pub fn status() -> Result<String, String> {
         with_env(|env, context| {
-            let class = load_class(env, context)?;
+            let class = load_class(env, context, STEP_CLASS)?;
             let result = env.call_static_method(
                 &class,
                 "status",
@@ -158,7 +220,7 @@ mod android {
 
     pub fn request_permission() -> Result<(), String> {
         with_env(|env, context| {
-            let class = load_class(env, context)?;
+            let class = load_class(env, context, STEP_CLASS)?;
             env.call_static_method(
                 &class,
                 "requestPermission",
@@ -171,7 +233,7 @@ mod android {
 
     pub fn start() -> Result<bool, String> {
         with_env(|env, context| {
-            let class = load_class(env, context)?;
+            let class = load_class(env, context, STEP_CLASS)?;
             let result = env.call_static_method(
                 &class,
                 "start",
@@ -184,7 +246,7 @@ mod android {
 
     pub fn stop() -> Result<(), String> {
         with_env(|env, context| {
-            let class = load_class(env, context)?;
+            let class = load_class(env, context, STEP_CLASS)?;
             env.call_static_method(&class, "stop", "()V", &[])?;
             Ok(())
         })
@@ -192,7 +254,42 @@ mod android {
 
     pub fn read() -> Result<String, String> {
         with_env(|env, context| {
-            let class = load_class(env, context)?;
+            let class = load_class(env, context, STEP_CLASS)?;
+            let result =
+                env.call_static_method(&class, "read", "()Ljava/lang/String;", &[])?;
+            let obj = result.l()?;
+            if obj.is_null() {
+                return Ok(String::new());
+            }
+            let value: String = env.get_string(&JString::from(obj))?.into();
+            Ok(value)
+        })
+    }
+
+    pub fn probe_start() -> Result<bool, String> {
+        with_env(|env, context| {
+            let class = load_class(env, context, PROBE_CLASS)?;
+            let result = env.call_static_method(
+                &class,
+                "start",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(context)],
+            )?;
+            Ok(result.z()?)
+        })
+    }
+
+    pub fn probe_stop() -> Result<(), String> {
+        with_env(|env, context| {
+            let class = load_class(env, context, PROBE_CLASS)?;
+            env.call_static_method(&class, "stop", "()V", &[])?;
+            Ok(())
+        })
+    }
+
+    pub fn probe_read() -> Result<String, String> {
+        with_env(|env, context| {
+            let class = load_class(env, context, PROBE_CLASS)?;
             let result =
                 env.call_static_method(&class, "read", "()Ljava/lang/String;", &[])?;
             let obj = result.l()?;
