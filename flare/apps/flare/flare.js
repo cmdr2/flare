@@ -331,7 +331,7 @@ function render() {
 
     const openButton = document.createElement('button');
     openButton.type = 'button';
-    openButton.className = 'app-button primary';
+    openButton.className = 'app-button';
     openButton.textContent = 'Open';
     openButton.addEventListener('click', () => {
       // Navigate this window in place instead of spawning a new one.
