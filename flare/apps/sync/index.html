@@ -33,6 +33,11 @@
       font-size: 2.4rem;
     }
 
+    h2 {
+      margin: 0 0 8px;
+      font-size: 1.3rem;
+    }
+
     form {
       display: grid;
       gap: 14px;
@@ -68,6 +73,11 @@
       cursor: pointer;
     }
 
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
     .panel {
       margin-top: 18px;
       padding: 16px;
@@ -76,48 +86,79 @@
       color: #fbf3e8;
       white-space: pre-wrap;
     }
+
+    .conflict-panel {
+      margin-top: 18px;
+      padding: 20px;
+      border-radius: 16px;
+      background: rgba(255, 243, 224, 0.92);
+      border: 1px solid rgba(170, 110, 40, 0.35);
+      box-shadow: 0 12px 30px rgba(76, 53, 28, 0.12);
+    }
+
+    .conflict-panel[hidden] {
+      display: none;
+    }
+
+    .conflict-files {
+      margin: 12px 0 16px;
+      padding-left: 20px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.9rem;
+      overflow-wrap: anywhere;
+    }
+
+    .conflict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .conflict-actions button[type="button"] {
+      background: #6b4a1f;
+    }
+
+    #abort-merge-button {
+      background: #5a4632;
+    }
   </style>
 </head>
 <body>
   <main>
     <h1>Sync Setup</h1>
-    <p>Configure S3 credentials and an optional GitHub personal access token. Credentials are stored in browser localStorage on this device. This page only runs sync when it receives commands from the hidden iframe protocol.</p>
+    <p>Syncs the <code>/home</code> folder with github.com/cmdr2/flare-home using git. The GitHub personal access token is used for authentication; name and email are used for commit authorship. Settings are stored in browser localStorage on this device.</p>
 
     <form id="credentials-form">
       <label>
-        AWS Access Key ID
-        <input id="access-key" name="accessKey" autocomplete="off">
-      </label>
-      <label>
-        AWS Secret Access Key
-        <input id="secret-key" name="secretKey" autocomplete="off">
-      </label>
-      <label>
-        Region
-        <input id="region" name="region" value="us-east-1">
-      </label>
-      <label>
-        Bucket
-        <input id="bucket" name="bucket" autocomplete="off">
-      </label>
-      <label>
-        Prefix
-        <input id="prefix" name="prefix" autocomplete="off">
-      </label>
-      <label>
-        GitHub Personal Access Token (optional)
+        GitHub Personal Access Token
         <input id="github-pat" name="githubPat" autocomplete="off" placeholder="ghp_...">
       </label>
-      <button type="submit">Save credentials</button>
+      <label>
+        Git Author Name
+        <input id="git-name" name="name" autocomplete="name">
+      </label>
+      <label>
+        Git Author Email
+        <input id="git-email" name="email" type="email" autocomplete="email">
+      </label>
+      <button type="submit">Save settings</button>
     </form>
+
+    <section id="conflict-panel" class="conflict-panel" hidden>
+      <h2>Conflicting files</h2>
+      <ul id="conflict-files" class="conflict-files"></ul>
+      <div class="conflict-actions">
+        <button type="button" id="complete-merge-button">Complete merge</button>
+        <button type="button" id="abort-merge-button">Abort merge</button>
+      </div>
+    </section>
 
     <div class="panel" id="view-status">Initializing...</div>
   </main>
 
   <script type="module">
     import {
-      CREDENTIALS_STORAGE_KEY,
-      SYNC_SOURCE,
+      abortSyncMerge,
       hasValidCredentials,
       inspectSyncState,
       performSync,
@@ -125,113 +166,131 @@
       saveCredentials
     } from './sync.js';
 
-    const embedded = window.parent !== window;
     const viewStatus = document.getElementById('view-status');
-    const viewStatusHistory = [];
     const form = document.getElementById('credentials-form');
     const formFields = {
-      accessKey: document.getElementById('access-key'),
-      secretKey: document.getElementById('secret-key'),
-      region: document.getElementById('region'),
-      bucket: document.getElementById('bucket'),
-      prefix: document.getElementById('prefix'),
-      githubPat: document.getElementById('github-pat')
+      githubPat: document.getElementById('github-pat'),
+      name: document.getElementById('git-name'),
+      email: document.getElementById('git-email')
     };
+    const conflictPanel = document.getElementById('conflict-panel');
+    const conflictFilesList = document.getElementById('conflict-files');
+    const completeMergeButton = document.getElementById('complete-merge-button');
+    const abortMergeButton = document.getElementById('abort-merge-button');
+
+    let actionBusy = false;
 
     await loadSavedCredentialsIntoForm();
-    setViewStatus(embedded ? 'Embedded sync runtime ready.' : 'Update credentials here. Sync runs only when an app sends a command.');
-
-    window.addEventListener('message', async (event) => {
-      if (event.origin !== window.location.origin || event.data?.source !== SYNC_SOURCE) {
-        return;
-      }
-
-      if (event.data.type === 'check') {
-        await handleCheck(event.data.requestId);
-        return;
-      }
-
-      if (event.data.type === 'sync') {
-        await handleSync(event.data.requestId);
-      }
-    });
+    applyInspection({ status: 'idle' });
+    await initialCheck();
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       await saveCredentials(readCredentialsFromForm());
-      setViewStatus('Saved credentials to browser storage (' + CREDENTIALS_STORAGE_KEY + ').');
+      await handleCheck();
     });
 
-    if (embedded) {
-      console.log('[sync-frame]', 'ready');
-      parent.postMessage({
-        source: SYNC_SOURCE,
-        type: 'sync-ready',
-        requestId: 'boot',
-        payload: {}
-      }, window.location.origin);
+    completeMergeButton.addEventListener('click', () => runConflictAction('complete'));
+    abortMergeButton.addEventListener('click', () => runConflictAction('abort'));
+
+    async function initialCheck() {
+      const credentials = await readSavedCredentials();
+      if (!hasValidCredentials(credentials)) {
+        applyInspection({ status: 'setup-needed' });
+        setViewStatus('Setup needed: enter your GitHub token, name and email.');
+        return;
+      }
+      if (!navigator.onLine) {
+        applyInspection({ status: 'offline' });
+        setViewStatus('Offline. Connect to the internet to check sync status.');
+        return;
+      }
+      await handleCheck();
     }
 
-    async function handleCheck(requestId) {
+    async function handleCheck() {
       try {
-        console.log('[sync-frame]', 'check:start', { requestId });
         const credentials = await readSavedCredentials();
         if (!hasValidCredentials(credentials)) {
-          console.warn('[sync-frame]', 'check:setup-needed', { requestId });
-          postToParent('sync-status', requestId, { status: 'setup-needed' });
+          applyInspection({ status: 'setup-needed' });
+          setViewStatus('Setup needed: enter your GitHub token, name and email.');
           return;
         }
-
         if (!navigator.onLine) {
-          console.warn('[sync-frame]', 'check:offline', { requestId });
-          postToParent('sync-status', requestId, { status: 'offline' });
+          applyInspection({ status: 'offline' });
+          setViewStatus('Offline. Connect to the internet to check sync status.');
           return;
         }
 
-        setViewStatus('Checking local and remote state...');
+        setViewStatus('Checking sync status...');
         const inspection = await inspectSyncState(credentials, {
-          requestId,
           onProgress(payload) {
-            setViewStatus(payload.message, payload.append);
+            setViewStatus(payload.message);
           }
         });
-        console.log('[sync-frame]', 'check:complete', { requestId, inspection });
-        postToParent('sync-status', requestId, inspection);
-        setViewStatus('Check complete: ' + inspection.status);
+        applyInspection(inspection);
+        setViewStatus('Status: ' + inspection.status + (inspection.summary ? ' — ' + inspection.summary : ''));
       } catch (error) {
-        console.error('[sync-frame]', 'check:failed', { requestId, code: error.code || 'check-failed' }, error);
-        postToParent('sync-status', requestId, {
-          status: 'error',
-          code: error.code || 'check-failed',
-          summary: error.message
-        });
+        applyInspection({ status: 'error' });
         setViewStatus('Check failed: ' + error.message);
       }
     }
 
-    async function handleSync(requestId) {
-      try {
-        console.log('[sync-frame]', 'sync:start', { requestId });
-        setViewStatus('Starting sync...');
-        const result = await performSync({
-          requestId,
-          onProgress(payload) {
-            postToParent('sync-progress', requestId, payload);
-            setViewStatus(payload.message, payload.append);
-          }
-        });
-
-        console.log('[sync-frame]', 'sync:complete', { requestId, result });
-        postToParent('sync-complete', requestId, result);
-        setViewStatus('Sync complete.');
-      } catch (error) {
-        console.error('[sync-frame]', 'sync:failed', { requestId, code: error.code || 'sync-failed' }, error);
-        postToParent('sync-error', requestId, {
-          code: error.code || 'sync-failed',
-          message: error.message
-        });
-        setViewStatus('Sync failed: ' + error.message);
+    async function runConflictAction(action) {
+      if (actionBusy) {
+        return;
       }
+      actionBusy = true;
+      updateConflictButtons();
+      try {
+        let finalMessage = '';
+        if (action === 'abort') {
+          setViewStatus('Aborting merge...');
+          await abortSyncMerge();
+          finalMessage = 'Merge aborted.';
+        } else {
+          setViewStatus('Completing merge...');
+          const result = await performSync({
+            onProgress(payload) {
+              setViewStatus(payload.message);
+            }
+          });
+          if (result?.status === 'conflict') {
+            const unresolved = Array.isArray(result.unresolved) ? result.unresolved : [];
+            finalMessage = unresolved.length > 0
+              ? 'Conflict markers remain in: ' + unresolved.join(', ')
+              : (result.summary || 'Merge conflicts still present.');
+          } else {
+            finalMessage = result?.summary || 'Merge completed.';
+          }
+        }
+        await handleCheck();
+        if (finalMessage) {
+          setViewStatus(finalMessage);
+        }
+      } catch (error) {
+        setViewStatus((action === 'abort' ? 'Abort failed: ' : 'Merge failed: ') + error.message);
+      } finally {
+        actionBusy = false;
+        updateConflictButtons();
+      }
+    }
+
+    function applyInspection(inspection) {
+      const isConflict = inspection?.status === 'conflict';
+      const files = isConflict && Array.isArray(inspection.files) ? inspection.files : [];
+      conflictPanel.hidden = !isConflict;
+      conflictFilesList.replaceChildren(...files.map((filepath) => {
+        const item = document.createElement('li');
+        item.textContent = '/home/' + filepath;
+        return item;
+      }));
+      updateConflictButtons();
+    }
+
+    function updateConflictButtons() {
+      completeMergeButton.disabled = actionBusy;
+      abortMergeButton.disabled = actionBusy;
     }
 
     async function loadSavedCredentialsIntoForm() {
@@ -239,48 +298,21 @@
       if (!credentials) {
         return;
       }
-
-      formFields.accessKey.value = credentials.accessKey || '';
-      formFields.secretKey.value = credentials.secretKey || '';
-      formFields.region.value = credentials.region || 'us-east-1';
-      formFields.bucket.value = credentials.bucket || '';
-      formFields.prefix.value = credentials.prefix || '';
       formFields.githubPat.value = credentials.githubPat || '';
+      formFields.name.value = credentials.name || '';
+      formFields.email.value = credentials.email || '';
     }
 
     function readCredentialsFromForm() {
       return {
-        accessKey: formFields.accessKey.value.trim(),
-        secretKey: formFields.secretKey.value.trim(),
-        region: formFields.region.value.trim() || 'us-east-1',
-        bucket: formFields.bucket.value.trim(),
-        prefix: formFields.prefix.value.trim(),
-        githubPat: formFields.githubPat.value.trim()
+        githubPat: formFields.githubPat.value.trim(),
+        name: formFields.name.value.trim(),
+        email: formFields.email.value.trim()
       };
     }
 
-    function postToParent(type, requestId, payload) {
-      if (!embedded) {
-        return;
-      }
-
-      console.log('[sync-frame]', 'post', { type, requestId, payload });
-
-      parent.postMessage({
-        source: SYNC_SOURCE,
-        type,
-        requestId,
-        payload
-      }, window.location.origin);
-    }
-
-    function setViewStatus(message, append = false) {
-      if (!append) {
-        viewStatusHistory.length = 0;
-      }
-
-      viewStatusHistory.push(message);
-      viewStatus.textContent = viewStatusHistory.join('\n\n');
+    function setViewStatus(message) {
+      viewStatus.textContent = message;
     }
   </script>
 </body>

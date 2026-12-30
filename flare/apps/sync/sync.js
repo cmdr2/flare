@@ -1,20 +1,67 @@
+// Git-based sync for /home against github.com/cmdr2/flare-home.
+//
+// /home is a git worktree with /home/.git. All state lives in git itself
+// (refs, index, and standard MERGE_HEAD/MERGE_MSG while a merge is pending).
+
+import { Buffer } from '/libs/buffer.mjs';
+import { installFetchProxy } from '/libs/flare/fetch.js';
 import { fs } from '/libs/flare/fs.js';
 
-export const SYNC_SOURCE = 'flare-sync';
+if (!globalThis.Buffer) {
+    globalThis.Buffer = Buffer;
+}
+
+installFetchProxy();
+
+function unsupportedSymlinkError() {
+    const error = new Error('symbolic links are not supported');
+    error.code = 'ENOSYS';
+    return error;
+}
+
+const gitFs = {
+    promises: {
+        readFile: (path, options) => fs.readFile(path, options),
+        writeFile: (path, data, options) => fs.writeFile(path, data, options),
+        unlink: (path) => fs.unlink(path),
+        readdir: (path) => fs.readdir(path),
+        mkdir: (path, options) => fs.mkdir(path, options),
+        rmdir: (path) => fs.rmdir(path),
+        stat: (path) => fs.stat(path),
+        lstat: (path) => fs.stat(path),
+        readlink: async () => {
+            throw unsupportedSymlinkError();
+        },
+        symlink: async () => {
+            throw unsupportedSymlinkError();
+        },
+        chmod: (path, mode) => fs.chmod(path, mode)
+    }
+};
+
 export const CREDENTIALS_STORAGE_KEY = 'flare-sync-credentials';
-export const LOCAL_INDEX_PATH = '/home/.sync/.local';
-export const REMOTE_INDEX_PATH = '/home/.sync/.remote';
-export const SYNC_LOG_PATH = '/home/.sync/log.txt';
-const SYNC_ROOT = '/home';
-const MD5_HEX_LENGTH = 32;
-const MAX_SYNC_LOG_ENTRIES = 100;
-const SYNC_LOG_PREFIX = '[sync]';
 
-const AWS_SDK_URL = '/libs/aws-sdk.min.js';
-const SPARK_MD5_URL = '/libs/spark-md5.min.js';
+const HOME_DIR = '/home';
+const GIT_DIR = '/home/.git';
+const MERGE_HEAD_PATH = '/home/.git/MERGE_HEAD';
+const MERGE_MSG_PATH = '/home/.git/MERGE_MSG';
+const BACKUP_ROOT = '/sys/backup';
+const REMOTE_NAME = 'origin';
+const REMOTE_URL = 'https://github.com/cmdr2/flare-home.git';
+const EXPECTED_REPO = 'github.com/cmdr2/flare-home';
+const BRANCH = 'main';
+const SYNC_LOCK_KEY = 'flare-sync-lock';
+const SYNC_LOCK_TTL_MS = 30000;
+const GIT_SCRIPT_URL = '/libs/isomorphic-git/index.umd.min.js';
+const GIT_HTTP_SCRIPT_URL = '/libs/isomorphic-git/http.js';
 
-let awsSdkPromise = null;
-let sparkMd5Promise = null;
+let git = globalThis.git || null;
+let gitHttp = globalThis.GitHttp || null;
+let gitLoadPromise = null;
+
+// ---------------------------------------------------------------------------
+// Credentials
+// ---------------------------------------------------------------------------
 
 export async function readSavedCredentials() {
     let raw;
@@ -48,56 +95,56 @@ export function serializeCredentials(credentials) {
 }
 
 export function hasValidCredentials(credentials) {
-    return Boolean(credentials?.accessKey && credentials?.secretKey && credentials?.region && credentials?.bucket);
+    return Boolean(credentials?.githubPat && credentials?.name && credentials?.email);
 }
 
 function normalizeCredentials(credentials = {}) {
     return {
-        accessKey: String(credentials.accessKey || ''),
-        secretKey: String(credentials.secretKey || ''),
-        region: String(credentials.region || '').trim() || 'us-east-1',
-        bucket: String(credentials.bucket || ''),
-        prefix: String(credentials.prefix || ''),
-        githubPat: String(credentials.githubPat || '')
+        githubPat: String(credentials.githubPat || '').trim(),
+        name: String(credentials.name || '').trim(),
+        email: String(credentials.email || '').trim()
     };
 }
+
+// ---------------------------------------------------------------------------
+// Public operations
+// ---------------------------------------------------------------------------
 
 export async function inspectSyncState(credentials, { requestId, onProgress } = {}) {
-    logSyncDebug('inspect:start', {
-        requestId,
-        bucket: credentials?.bucket || '(missing)',
-        prefix: normalizePrefix(credentials?.prefix)
-    });
+    try {
+        await ensureGitLoaded();
+        await ensureRepo(credentials, { requestId, onProgress });
 
-    const remoteStorage = await createRemoteStorage(credentials);
-    const local = await getLocalFiles();
-    const remote = await getRemoteFiles(remoteStorage);
-    const localOld = await getOldIndex(LOCAL_INDEX_PATH);
-    const remoteOld = await getOldIndex(REMOTE_INDEX_PATH);
+        if (await isMergeInProgress()) {
+            return await buildConflictStatus();
+        }
 
-    logSyncEntries('check', getTrackedPaths(local, remote), local, remote, requestId, onProgress);
+        onProgress?.({ phase: 'fetch', message: 'Checking remote..', requestId });
+        const remoteOid = await fetchRemote(credentials, { requestId, onProgress });
+        const localOid = await resolveLocalHead();
+        const dirtyFiles = await getDirtyFiles();
+        const divergence = await describeDivergence(localOid, remoteOid);
 
-    const tasks = getSyncTasks(local, remote, localOld, remoteOld);
-    const breakdown = getTaskBreakdown(tasks);
+        const localChanges = dirtyFiles.length > 0 ? dirtyFiles.length : divergence.localFiles;
+        const remoteChanges = divergence.remoteFiles;
+        const breakdown = { localChanges, remoteChanges, conflicts: 0 };
+        const upToDate = dirtyFiles.length === 0 && Boolean(remoteOid) && localOid === remoteOid;
 
-    if (Object.keys(remote).length === 0) {
-        logSyncDebug('inspect:remote-empty', { requestId });
         return {
-            status: 'needs-sync',
-            summary: 'Remote store is empty.',
+            status: upToDate ? 'up-to-date' : 'needs-sync',
+            summary: upToDate
+                ? 'Up to date.'
+                : (!remoteOid
+                    ? 'Remote repository is empty.'
+                    : 'local=' + localChanges + ', remote=' + remoteChanges),
             breakdown
         };
+    } catch (error) {
+        throw normalizeSyncError(error);
     }
-
-    logSyncDebug('inspect:summary', { requestId, summary: summarizeTasks(tasks) });
-    return {
-        status: hasPendingTasks(tasks) ? 'needs-sync' : 'up-to-date',
-        summary: summarizeTasks(tasks),
-        breakdown
-    };
 }
 
-export async function performSync({ requestId, onProgress }) {
+export async function performSync({ requestId, onProgress } = {}) {
     const releaseLock = acquireSyncLock();
     if (!releaseLock) {
         const error = new Error('Sync already running');
@@ -106,6 +153,7 @@ export async function performSync({ requestId, onProgress }) {
     }
 
     try {
+        await ensureGitLoaded();
         const credentials = await readSavedCredentials();
         if (!hasValidCredentials(credentials)) {
             const error = new Error('Missing credentials');
@@ -120,629 +168,810 @@ export async function performSync({ requestId, onProgress }) {
         }
 
         onProgress?.({ phase: 'start', message: 'Syncing..', requestId });
-        logSyncDebug('perform:start', {
-            requestId,
-            bucket: credentials.bucket,
-            prefix: normalizePrefix(credentials.prefix)
-        });
+        await ensureRepo(credentials, { requestId, onProgress });
 
-        const remoteStorage = await createRemoteStorage(credentials);
-        let local = await getLocalFiles();
-        const remote = await getRemoteFiles(remoteStorage);
-        const localOld = await getOldIndex(LOCAL_INDEX_PATH);
-        const remoteOld = await getOldIndex(REMOTE_INDEX_PATH);
-        const tasks = getSyncTasks(local, remote, localOld, remoteOld);
-        const syncLogEntry = createSyncLogEntry(tasks);
-        logSyncDebug('perform:summary', { requestId, summary: summarizeTasks(tasks) });
+        if (await isMergeInProgress()) {
+            return await completeMerge(credentials, { requestId, onProgress });
+        }
 
-        await runSyncTasks(tasks, remoteStorage, local, remote, requestId, onProgress);
+        onProgress?.({ phase: 'fetch', message: 'Fetching remote changes..', requestId });
+        const remoteOid = await fetchRemote(credentials, { requestId, onProgress });
+        let localOid = await resolveLocalHead();
 
-        local = await getLocalFiles();
-        await setOldIndex(LOCAL_INDEX_PATH, local);
-        await setOldIndex(REMOTE_INDEX_PATH, local);
-        await appendSyncLogEntry(syncLogEntry);
+        const dirtyFiles = await getDirtyFiles();
+        if (dirtyFiles.length > 0) {
+            onProgress?.({
+                phase: 'commit',
+                message: 'Committing ' + dirtyFiles.length + ' local change(s)..',
+                requestId
+            });
+            await stageAllChanges();
+            localOid = await commitAll(credentials, buildCommitMessage());
+        }
 
-        logSyncDebug('perform:complete', {
-            requestId,
-            summary: summarizeTasks(tasks),
-            trackedFiles: Object.keys(local).length
-        });
+        if (remoteOid && remoteOid !== localOid) {
+            onProgress?.({ phase: 'merge', message: 'Merging remote changes..', requestId });
+            const merged = await mergeRemote(credentials, remoteOid, localOid);
+            if (merged.conflict) {
+                await writeMergeMetadata(remoteOid);
+                const message = 'Merge conflict in ' + merged.files.length + ' file(s). Resolve them and press Sync.';
+                onProgress?.({ phase: 'conflict', message, requestId });
+                return {
+                    status: 'conflict',
+                    files: merged.files,
+                    summary: message
+                };
+            }
+            localOid = merged.oid;
+        }
 
-        return {
-            summary: summarizeTasks(tasks)
-        };
+        if (localOid !== remoteOid) {
+            const pushed = await pushWithRetry(credentials, { requestId, onProgress });
+            if (pushed.status === 'conflict') {
+                return pushed;
+            }
+        }
+
+        onProgress?.({ phase: 'done', message: 'Sync complete.', requestId });
+        return { status: 'synced', summary: 'Sync complete.' };
+    } catch (error) {
+        throw normalizeSyncError(error);
     } finally {
         releaseLock();
     }
 }
 
-export function shouldSyncPath(path) {
-    return typeof path === 'string'
-        && path.startsWith(SYNC_ROOT + '/')
-        && path !== LOCAL_INDEX_PATH
-        && path !== REMOTE_INDEX_PATH
-        && path !== SYNC_LOG_PATH;
-}
+export async function abortSyncMerge() {
+    const releaseLock = acquireSyncLock();
+    if (!releaseLock) {
+        const error = new Error('Sync already running');
+        error.code = 'busy';
+        throw error;
+    }
 
-async function getLocalFiles() {
-    const files = await listAll(SYNC_ROOT);
-    const entries = {};
-
-    for (const filePath of files) {
-        if (!shouldSyncPath(filePath)) {
-            continue;
+    try {
+        await ensureGitLoaded();
+        if (!(await isMergeInProgress())) {
+            return { status: 'noop' };
         }
 
-        entries[filePath] = await getHash(filePath);
-    }
+        const localOid = await resolveLocalHead();
+        const tracked = new Set(await git.listFiles({ fs: gitFs, dir: HOME_DIR, ref: localOid }));
+        const matrix = await git.statusMatrix({ fs: gitFs, dir: HOME_DIR });
+        const indexPaths = new Set((await getIndexEntries()).map((entry) => entry.path));
+        const pathsToReset = new Set(indexPaths);
 
-    return entries;
-}
-
-async function getRemoteFiles(remoteStorage) {
-    const entries = await remoteStorage.list();
-    const filtered = {};
-
-    for (const [filePath, hash] of Object.entries(entries)) {
-        if (!shouldSyncPath(filePath)) {
-            continue;
+        // Files created by the merge in the worktree are untracked relative to
+        // HEAD; delete them so the tree returns to the local commit state.
+        for (const [filepath, headStatus] of matrix) {
+            if (headStatus === 0) {
+                pathsToReset.add(filepath);
+                await removeWorktreeFile(filepath);
+            }
         }
 
-        filtered[filePath] = hash;
-    }
-
-    return filtered;
-}
-
-function getSyncTasks(localNew, remoteNew, localOld, remoteOld) {
-    const tasks = { upload: {}, download: {}, localDelete: {}, remoteDelete: {}, error: false };
-
-    if (!localNew || !remoteNew || !localOld || !remoteOld) {
-        return tasks;
-    }
-
-    const isRemoteTrulyEmpty =
-        Object.keys(remoteNew).length === 0 &&
-        Object.keys(remoteOld).length === 0;
-
-    // --- UPLOAD ---
-    for (const filePath in localNew) {
-
-        // If remote had file but deleted it → remote wins (no upload)
-        if (remoteOld[filePath] !== undefined && remoteNew[filePath] === undefined) {
-            continue;
+        for (const filepath of pathsToReset) {
+            try {
+                await git.resetIndex({ fs: gitFs, dir: HOME_DIR, filepath, ref: localOid });
+            } catch (error) {
+                console.warn('[sync] abort:reset-index-failed', { filepath, message: error?.message });
+            }
+            if (!tracked.has(filepath)) {
+                await removeWorktreeFile(filepath);
+            }
         }
 
-        // First sync case: remote never had files
-        if (isRemoteTrulyEmpty) {
-            tasks.upload[filePath] = 1;
-            continue;
-        }
-
-        // Local new file, never existed remotely
-        if (
-            localNew[filePath] !== localOld[filePath] &&
-            remoteNew[filePath] === undefined &&
-            remoteOld[filePath] === undefined
-        ) {
-            tasks.upload[filePath] = 1;
-        }
-
-        // Remote missing both frames
-        else if (
-            remoteNew[filePath] === undefined &&
-            remoteOld[filePath] === undefined
-        ) {
-            tasks.upload[filePath] = 1;
-        }
-
-        // Local changed, remote unchanged
-        else if (
-            localNew[filePath] !== remoteNew[filePath] &&
-            remoteNew[filePath] === remoteOld[filePath] &&
-            remoteNew[filePath] !== undefined
-        ) {
-            tasks.upload[filePath] = 1;
-        }
-    }
-
-    // --- REMOTE DELETE ---
-    for (const filePath in localOld) {
-        if (
-            localNew[filePath] === undefined &&
-            remoteNew[filePath] === remoteOld[filePath] &&
-            remoteNew[filePath] !== undefined
-        ) {
-            tasks.remoteDelete[filePath] = 1;
-        }
-    }
-
-    // --- LOCAL DELETE ---
-    for (const filePath in remoteOld) {
-        if (remoteNew[filePath] === undefined) {
-            tasks.localDelete[filePath] = 1;
-        }
-    }
-
-    // --- DOWNLOAD (reference logic) ---
-    for (const filePath in remoteNew) {
-        if (
-            remoteOld[filePath] !== remoteNew[filePath] &&
-            localNew[filePath] !== remoteNew[filePath]
-        ) {
-            tasks.download[filePath] = 1;
-        }
-    }
-
-    // --- CONFLICT RESOLUTION ---
-    for (const filePath in tasks.upload) {
-        if (tasks.download[filePath] !== undefined) {
-            tasks.error = true;
-            delete tasks.download[filePath];
-        }
-    }
-
-    return tasks;
-}
-
-async function runSyncTasks(tasks, remoteStorage, local, remote, requestId, onProgress) {
-    const uploadFiles = Object.keys(tasks.upload);
-    const downloadFiles = Object.keys(tasks.download);
-    const localDeleteFiles = Object.keys(tasks.localDelete);
-    const remoteDeleteFiles = Object.keys(tasks.remoteDelete);
-
-    if (tasks.error) {
-        logSyncWarn('run:conflict', {
-            requestId,
-            summary: summarizeTasks(tasks)
-        });
-    }
-
-    if (!hasPendingTasks(tasks)) {
-        logSyncWarn('run:no-op', {
-            requestId,
-            summary: summarizeTasks(tasks)
-        });
-        onProgress?.({ phase: 'noop', message: 'No sync tasks to run.', requestId, append: true });
-    }
-
-    if (uploadFiles.length > 0) {
-        onProgress?.({ phase: 'upload', message: 'Uploading ' + uploadFiles.length + ' file(s)..', requestId, completed: 0, total: uploadFiles.length });
-        logSyncEntries('upload', uploadFiles, local, remote, requestId, onProgress);
-        await remoteStorage.upload(uploadFiles, {
-            requestId,
-            onProgress
-        });
-    } else {
-        logSyncDebug('run:skip-upload', { requestId, count: 0 });
-    }
-
-    if (downloadFiles.length > 0) {
-        onProgress?.({ phase: 'download', message: 'Downloading ' + downloadFiles.length + ' file(s)..', requestId, completed: 0, total: downloadFiles.length });
-        logSyncEntries('download', downloadFiles, local, remote, requestId, onProgress);
-        await remoteStorage.download(downloadFiles, {
-            requestId,
-            onProgress
-        });
-    } else {
-        logSyncDebug('run:skip-download', { requestId, count: 0 });
-    }
-
-    if (localDeleteFiles.length > 0) {
-        onProgress?.({ phase: 'local-delete', message: 'Removing ' + localDeleteFiles.length + ' local file(s)..', requestId });
-        logSyncEntries('local-delete', localDeleteFiles, local, remote, requestId, onProgress);
-        await removeMany(localDeleteFiles);
-    } else {
-        logSyncDebug('run:skip-local-delete', { requestId, count: 0 });
-    }
-
-    if (remoteDeleteFiles.length > 0) {
-        onProgress?.({ phase: 'remote-delete', message: 'Removing ' + remoteDeleteFiles.length + ' remote file(s)..', requestId });
-        logSyncEntries('remote-delete', remoteDeleteFiles, local, remote, requestId, onProgress);
-        await remoteStorage.moveToTrash(remoteDeleteFiles);
-    } else {
-        logSyncDebug('run:skip-remote-delete', { requestId, count: 0 });
+        await git.checkout({ fs: gitFs, dir: HOME_DIR, ref: BRANCH, force: true });
+        await removeMergeMetadata();
+        return { status: 'aborted' };
+    } catch (error) {
+        throw normalizeSyncError(error);
+    } finally {
+        releaseLock();
     }
 }
 
-function runSyncTests() {
-    const tests = [
-        ["both empty", ";", ";", ";;;"],
-        ["no changes", "A:0,B:0;A:0,B:0", "A:0,B:0;A:0,B:0", ";;;"],
+// ---------------------------------------------------------------------------
+// Repository bootstrap
+// ---------------------------------------------------------------------------
 
-        ["local new → upload", ";", "A:0;", "A;;;"],
-        ["remote new → download", ";", ";B:0", ";B;;"],
-        ["both new", ";", "A:0;B:0", "A;B;;"],
+async function ensureRepo(credentials, { requestId, onProgress } = {}) {
+    if (await isExpectedRepo()) {
+        return;
+    }
 
-        ["local changed → upload", "A:0;A:0", "A:1;A:0", "A;;;"],
-        ["remote changed → download", "A:0;A:0", "A:0;A:1", ";A;;"],
+    const remoteHasMain = await remoteHasMainBranch(credentials);
 
-        ["local deleted → remote delete", "A:0;A:0", ";A:0", ";;;A"],
-        ["local deleted but remote changed → download", "A:0;A:0", ";A:1", ";A;;"],
+    if (remoteHasMain) {
+        // Clone into a staging directory first so a failed clone never leaves
+        // /home emptied or partially modified.
+        const stagingDir = '/sys/tmp/clone-' + timestampSlug();
+        await fs.mkdir(stagingDir, { recursive: true });
+        try {
+            onProgress?.({ phase: 'clone', message: 'Cloning flare-home repository..', requestId });
+            await git.clone({
+                fs: gitFs,
+                http: gitHttp,
+                dir: stagingDir,
+                url: REMOTE_URL,
+                ref: BRANCH,
+                singleBranch: true,
+                noTags: true,
+                onAuth: createGitAuth(credentials),
+                onProgress: makeGitProgressHandler(onProgress, requestId)
+            });
+            await backupExistingHome();
+            await fs.mkdir(HOME_DIR, { recursive: true });
+            const entries = await fs.readdir(stagingDir);
+            for (const name of entries) {
+                await fs.rename(joinPath(stagingDir, name), joinPath(HOME_DIR, name));
+            }
+        } catch (error) {
+            await removeTree(stagingDir);
+            throw error;
+        }
+        await removeTree(stagingDir);
+        await configureRepo();
+        return;
+    }
 
-        ["local changed but remote deleted → local delete", "A:0;A:0", "A:1;", ";;A;"],
-        ["both changed → download", "A:0;A:0", "A:1;A:2", ";A;;"],
+    // Remote is empty: initialize in place and keep existing local files.
+    await removeTree(GIT_DIR);
+    await fs.mkdir(HOME_DIR, { recursive: true });
+    onProgress?.({ phase: 'init', message: 'Initializing flare-home repository..', requestId });
+    await git.init({ fs: gitFs, dir: HOME_DIR, defaultBranch: BRANCH });
+    await git.addRemote({ fs: gitFs, dir: HOME_DIR, remote: REMOTE_NAME, url: REMOTE_URL });
+    await configureRepo();
+    await stageAllChanges();
+    await commitAll(credentials, 'Initial commit');
+}
 
-        ["first boot: remote only", ";", ";A:0,B:0", ";A,B;;"],
+async function isExpectedRepo() {
+    const stats = await statOrNull(GIT_DIR);
+    if (!stats || !stats.isDirectory()) {
+        return false;
+    }
 
-        ["remote never had files → upload all", ";", "A:0,B:0;", "A,B;;;"],
-        ["remote deleted everything → local delete all", ";A:0,B:0", "A:0,B:0;", ";;A,B;"],
+    try {
+        const remotes = await git.listRemotes({ fs: gitFs, dir: HOME_DIR });
+        if (!remotes.some((remote) => remote.remote === REMOTE_NAME && remote.url === REMOTE_URL)) {
+            return false;
+        }
+        await git.resolveRef({ fs: gitFs, dir: HOME_DIR, ref: 'refs/heads/' + BRANCH });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function remoteHasMainBranch(credentials) {
+    const refs = await git.listServerRefs({
+        http: gitHttp,
+        onAuth: createGitAuth(credentials),
+        url: REMOTE_URL,
+        prefix: 'refs/heads/',
+        protocolVersion: 2
+    });
+    return Array.isArray(refs) && refs.some((ref) => ref.ref === 'refs/heads/' + BRANCH);
+}
+
+async function backupExistingHome() {
+    const entries = await fs.readdir(HOME_DIR).catch(() => []);
+    if (!entries || entries.length === 0) {
+        return;
+    }
+
+    const backupDir = BACKUP_ROOT + '/home-' + timestampSlug();
+    await fs.mkdir(backupDir, { recursive: true });
+    for (const name of entries) {
+        await fs.rename(joinPath(HOME_DIR, name), joinPath(backupDir, name));
+    }
+    console.warn('[sync] backed up existing /home to', backupDir);
+}
+
+async function configureRepo() {
+    const config = [
+        ['core.filemode', 'false'],
+        ['branch.' + BRANCH + '.remote', REMOTE_NAME],
+        ['branch.' + BRANCH + '.merge', 'refs/heads/' + BRANCH]
     ];
-
-    function parse(frame) {
-        const map = {};
-        if (!frame) return map;
-
-        for (const part of frame.split(",")) {
-            if (!part) continue;
-            const [k, v] = part.split(":");
-            map[k] = v;
-        }
-        return map;
+    for (const [path, value] of config) {
+        await git.setConfig({ fs: gitFs, dir: HOME_DIR, path, value });
     }
-
-    function check(expected, actual) {
-        const [u, d, ld, rd] = expected.split(";");
-
-        const match = (listStr, obj) => {
-            const list = listStr ? listStr.split(",").filter(Boolean) : [];
-            const keys = Object.keys(obj);
-            return (
-                list.every(x => keys.includes(x)) &&
-                keys.every(x => list.includes(x))
-            );
-        };
-
-        return (
-            match(u, actual.upload) &&
-            match(d, actual.download) &&
-            match(ld, actual.localDelete) &&
-            match(rd, actual.remoteDelete) &&
-            !actual.error
-        );
-    }
-
-    let allPassed = true;
-
-    for (const [name, oldFrame, newFrame, expected] of tests) {
-        const [localOldStr, remoteOldStr] = oldFrame.split(";");
-        const [localNewStr, remoteNewStr] = newFrame.split(";");
-
-        const tasks = getSyncTasks(
-            parse(localNewStr),
-            parse(remoteNewStr),
-            parse(localOldStr),
-            parse(remoteOldStr)
-        );
-
-        const pass = check(expected, tasks);
-        allPassed &= pass;
-
-        console.log(`[sync:test] ${pass ? "OK" : "FAIL"} - ${name}`);
-        if (!pass) {
-            console.log(" expected:", expected);
-            console.log(" actual:", tasks);
-        }
-    }
-
-    if (!allPassed) {
-        throw new Error("Sync tests failed");
-    }
-
-    console.log("[sync:test] all tests passed");
 }
 
-runSyncTests();
+// ---------------------------------------------------------------------------
+// Git operations
+// ---------------------------------------------------------------------------
 
-function logSyncEntries(phase, paths, local, remote, requestId, onProgress) {
-    for (const [index, path] of paths.entries()) {
-        const localHash = local[path] || '(missing)';
-        const remoteHash = remote[path] || '(missing)';
-        const message = [
-            phase + ' ' + path,
-            '  local: ' + localHash,
-            '  remote: ' + remoteHash
-        ].join('\n');
+async function fetchRemote(credentials, { requestId, onProgress } = {}) {
+    const result = await git.fetch({
+        fs: gitFs,
+        http: gitHttp,
+        dir: HOME_DIR,
+        remote: REMOTE_NAME,
+        url: REMOTE_URL,
+        ref: BRANCH,
+        singleBranch: true,
+        tags: false,
+        onAuth: createGitAuth(credentials),
+        onProgress: makeGitProgressHandler(onProgress, requestId)
+    });
+    return result?.fetchHead || null;
+}
 
-        if (localHash !== remoteHash) {
-            console.warn('[sync]', message);
-        } else {
-            console.log('[sync]', message);
+async function resolveLocalHead() {
+    return git.resolveRef({ fs: gitFs, dir: HOME_DIR, ref: 'refs/heads/' + BRANCH });
+}
+
+async function getDirtyFiles() {
+    const matrix = await git.statusMatrix({ fs: gitFs, dir: HOME_DIR });
+    const files = [];
+    for (const [filepath, headStatus, workdirStatus] of matrix) {
+        if (headStatus !== workdirStatus) {
+            files.push(filepath);
         }
-        onProgress?.({
-            phase,
-            message,
-            requestId,
-            append: true,
-            path,
-            localHash,
-            remoteHash
+    }
+    return files.sort();
+}
+
+async function stageAllChanges() {
+    const unmerged = new Set(await listUnmergedPaths());
+    const matrix = await git.statusMatrix({ fs: gitFs, dir: HOME_DIR });
+    const headByPath = new Map();
+    const paths = new Set(unmerged);
+
+    for (const [filepath, headStatus, workdirStatus] of matrix) {
+        headByPath.set(filepath, headStatus);
+        if (headStatus !== workdirStatus) {
+            paths.add(filepath);
+        }
+    }
+
+    for (const filepath of [...paths].sort()) {
+        const existsInWorktree = await pathExists(joinPath(HOME_DIR, filepath));
+        if (existsInWorktree) {
+            await git.add({ fs: gitFs, dir: HOME_DIR, filepath });
+        } else if (unmerged.has(filepath) || headByPath.get(filepath) === 1) {
+            try {
+                await git.remove({ fs: gitFs, dir: HOME_DIR, filepath });
+            } catch (error) {
+                if (error?.code !== 'NotFoundError' && error?.code !== 'UnmergedPathsError') {
+                    throw error;
+                }
+            }
+        }
+    }
+}
+
+async function commitAll(credentials, message) {
+    const author = makeAuthor(credentials);
+    return git.commit({
+        fs: gitFs,
+        dir: HOME_DIR,
+        ref: 'refs/heads/' + BRANCH,
+        message,
+        author,
+        committer: author
+    });
+}
+
+async function mergeRemote(credentials, remoteOid, localOid) {
+    const author = makeAuthor(credentials);
+    const bases = await git.findMergeBase({
+        fs: gitFs,
+        dir: HOME_DIR,
+        oids: [localOid, remoteOid]
+    });
+    const baseOid = bases?.[0] || null;
+
+    try {
+        const result = await git.merge({
+            fs: gitFs,
+            dir: HOME_DIR,
+            ours: BRANCH,
+            theirs: remoteOid,
+            author,
+            committer: author,
+            message: 'Merge remote changes',
+            fastForward: true,
+            abortOnConflict: false
         });
-    }
-}
-
-function formatHash(hash) {
-    return hash || '(missing)';
-}
-
-function logTaskDecision(taskType, path, status, reason, localNew, remoteNew, localOld, remoteOld) {
-    const logger = status === 'selected' ? logSyncDebug : logSyncWarn;
-    logger('task:' + taskType + ':' + status, {
-        path,
-        reason,
-        local: formatHash(localNew[path]),
-        remote: formatHash(remoteNew[path]),
-        localOld: formatHash(localOld[path]),
-        remoteOld: formatHash(remoteOld[path])
-    });
-}
-
-function getTrackedPaths(local, remote) {
-    return Object.keys({ ...local, ...remote }).sort();
-}
-
-async function getOldIndex(indexPath) {
-    if (!(await exists(indexPath))) {
-        return {};
-    }
-
-    const text = await readText(indexPath);
-    const entries = {};
-
-    for (const line of text.split(/\r?\n/)) {
-        if (!line) {
-            continue;
+        // git.merge only moves refs/index; check out the merged tree so
+        // worktree files (including deletions) match the new commit.
+        await git.checkout({ fs: gitFs, dir: HOME_DIR, ref: BRANCH, force: true });
+        return { oid: result.oid };
+    } catch (error) {
+        if (error?.code !== 'MergeConflictError') {
+            throw error;
         }
 
-        const separator = line.indexOf(':');
-        if (separator === -1) {
-            continue;
+        const files = await listConflictFiles();
+        if (baseOid) {
+            await applyNonConflictDeletions(baseOid, localOid, remoteOid);
         }
-
-        const filePath = line.slice(0, separator);
-        if (!shouldSyncPath(filePath)) {
-            continue;
-        }
-
-        const hash = line.slice(separator + 1);
-        entries[filePath] = hash;
+        return { conflict: true, files };
     }
-
-    return entries;
 }
 
-async function setOldIndex(indexPath, entries) {
-    const lines = [];
-    for (const [filePath, hash] of Object.entries(entries)) {
-        lines.push(filePath + ':' + hash);
-    }
-    await writeText(indexPath, lines.join('\n'));
-}
+// isomorphic-git's conflicted merge writes merged/conflict content into the
+// worktree but never deletes files removed by the remote side. Apply those
+// non-conflicting deletions ourselves so the worktree matches a real git merge.
+async function applyNonConflictDeletions(baseOid, localOid, remoteOid) {
+    const deletions = [];
 
-function createSyncLogEntry(tasks) {
-    return {
-        timestamp: new Date().toISOString(),
-        uploaded: Object.keys(tasks.upload).length,
-        downloaded: Object.keys(tasks.download).length
-    };
-}
-
-async function appendSyncLogEntry(entry) {
-    const lines = [];
-
-    if (await exists(SYNC_LOG_PATH)) {
-        const existing = await readText(SYNC_LOG_PATH);
-        for (const line of existing.split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (trimmed) {
-                lines.push(trimmed);
+    await git.walk({
+        fs: gitFs,
+        dir: HOME_DIR,
+        trees: [
+            git.TREE({ ref: baseOid }),
+            git.TREE({ ref: localOid }),
+            git.TREE({ ref: remoteOid })
+        ],
+        map: async (filepath, [baseEntry, localEntry, remoteEntry]) => {
+            if (filepath === '.') {
+                return;
             }
-        }
-    }
-
-    lines.push(formatSyncLogEntry(entry));
-    await writeText(SYNC_LOG_PATH, lines.slice(-MAX_SYNC_LOG_ENTRIES).join('\n'));
-}
-
-function formatSyncLogEntry(entry) {
-    return entry.timestamp
-        + ' upload=' + entry.uploaded
-        + ' download=' + entry.downloaded;
-}
-
-async function createRemoteStorage(credentials) {
-    const AWS = await loadAwsSdk();
-    const client = new AWS.S3({
-        accessKeyId: credentials.accessKey,
-        secretAccessKey: credentials.secretKey,
-        region: credentials.region,
-        signatureVersion: 'v4'
-    });
-
-    const basePrefix = normalizePrefix(credentials.prefix);
-    const filesPrefix = basePrefix ? basePrefix + '/' : '';
-
-    return {
-        async list() {
-            const entries = {};
-            let continuationToken = undefined;
-
-            logSyncDebug('remote:list:start', {
-                bucket: credentials.bucket,
-                prefix: filesPrefix || '(root)'
-            });
-
-            do {
-                const response = await runS3Request(() => client.listObjectsV2({
-                    Bucket: credentials.bucket,
-                    Prefix: filesPrefix,
-                    ContinuationToken: continuationToken
-                }).promise());
-
-                for (const item of response.Contents || []) {
-                    if (!item.Key || item.Key.endsWith('/')) {
-                        logSyncDebug('remote:list:skip', {
-                            key: item.Key || '(missing)',
-                            reason: 'directory-or-empty-key'
-                        });
-                        continue;
-                    }
-
-                    const path = '/' + item.Key.slice(filesPrefix.length);
-                    entries[path] = normalizeStoredHash(item.ETag);
-                    logSyncDebug('remote:list:item', {
-                        path,
-                        key: item.Key,
-                        etag: item.ETag || '(missing)',
-                        normalizedHash: formatHash(entries[path])
-                    });
-                }
-
-                continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
-            } while (continuationToken);
-
-            logSyncDebug('remote:list:complete', {
-                count: Object.keys(entries).length,
-                bucket: credentials.bucket,
-                prefix: filesPrefix || '(root)'
-            });
-
-            return entries;
-        },
-
-        async upload(paths, { requestId, onProgress } = {}) {
-            for (const [index, path] of paths.entries()) {
-                const key = toRemoteKey(filesPrefix, path);
-                try {
-                    logSyncDebug('remote:upload:start', { path, key, bucket: credentials.bucket });
-                    const body = await readBytes(path);
-                    const hash = await getHash(path);
-                    await runS3Request(() => client.putObject({
-                        Bucket: credentials.bucket,
-                        Key: key,
-                        Body: body,
-                        Metadata: { syncchecksum: hash }
-                    }).promise());
-                    logSyncDebug('remote:upload:complete', {
-                        path,
-                        key,
-                        bytes: body.byteLength,
-                        hash
-                    });
-                    onProgress?.({
-                        phase: 'upload',
-                        message: 'Uploaded ' + path,
-                        requestId,
-                        append: true,
-                        path,
-                        completed: index + 1,
-                        total: paths.length
-                    });
-                } catch (error) {
-                    logSyncError('remote:upload:failed', error, { path, key, bucket: credentials.bucket });
-                    throw error;
-                }
+            const base = await entrySignature(baseEntry);
+            const local = await entrySignature(localEntry);
+            const remote = await entrySignature(remoteEntry);
+            if (base === 'tree' || local === 'tree' || remote === 'tree') {
+                return;
             }
-        },
-
-        async download(paths, { requestId, onProgress } = {}) {
-            for (const [index, path] of paths.entries()) {
-                const key = toRemoteKey(filesPrefix, path);
-                try {
-                    logSyncDebug('remote:download:start', { path, key, bucket: credentials.bucket });
-                    const response = await runS3Request(() => {
-                        const request = client.getObject({
-                            Bucket: credentials.bucket,
-                            Key: key
-                        })
-
-                        request.httpRequest.headers["Cache-Control"] = "no-cache";
-
-                        return request.promise()
-                    });
-                    const body = await readResponseBody(response.Body);
-                    await writeBytes(path, body);
-                    logSyncDebug('remote:download:complete', {
-                        path,
-                        key,
-                        bytes: body.byteLength,
-                        metadataHash: response.Metadata?.syncchecksum || '(missing)'
-                    });
-                    onProgress?.({
-                        phase: 'download',
-                        message: 'Downloaded ' + path,
-                        requestId,
-                        append: true,
-                        path,
-                        completed: index + 1,
-                        total: paths.length
-                    });
-                } catch (error) {
-                    logSyncError('remote:download:failed', error, { path, key, bucket: credentials.bucket });
-                    throw error;
-                }
-            }
-        },
-
-        async moveToTrash(paths) {
-            for (const path of paths) {
-                const key = toRemoteKey(filesPrefix, path);
-                try {
-                    logSyncDebug('remote:delete:start', { path, key, bucket: credentials.bucket });
-                    await runS3Request(() => client.deleteObject({
-                        Bucket: credentials.bucket,
-                        Key: key
-                    }).promise());
-                    logSyncDebug('remote:delete:complete', { path, key });
-                } catch (error) {
-                    logSyncError('remote:delete:failed', error, { path, key, bucket: credentials.bucket });
-                    throw error;
-                }
-            }
-        }
-    };
-}
-
-function loadAwsSdk() {
-    if (window.AWS) {
-        return Promise.resolve(window.AWS);
-    }
-
-    if (!awsSdkPromise) {
-        awsSdkPromise = new Promise((resolve, reject) => {
-            const existing = document.querySelector('script[data-flare-aws-sdk]');
-            if (existing) {
-                existing.addEventListener('load', () => resolve(window.AWS), { once: true });
-                existing.addEventListener('error', () => reject(new Error('Failed to load AWS SDK')), { once: true });
+            if (base === null && local === null && remote === null) {
                 return;
             }
 
-            const script = document.createElement('script');
-            script.src = AWS_SDK_URL;
-            script.async = true;
-            script.dataset.flareAwsSdk = 'true';
-            script.addEventListener('load', () => resolve(window.AWS), { once: true });
-            script.addEventListener('error', () => reject(new Error('Failed to load AWS SDK')), { once: true });
-            document.head.appendChild(script);
+            let result;
+            if (local === remote) {
+                result = local;
+            } else if (local === base) {
+                result = remote;
+            } else if (remote === base) {
+                result = local;
+            } else {
+                return; // conflict, leave the worktree file alone
+            }
+
+            if (result === null) {
+                deletions.push(filepath);
+            }
+        }
+    });
+
+    for (const filepath of deletions) {
+        await removeWorktreeFile(filepath);
+    }
+}
+
+async function entrySignature(entry) {
+    if (!entry) {
+        return null;
+    }
+    const type = await entry.type();
+    if (type === 'tree') {
+        return 'tree';
+    }
+    return type + ':' + (await entry.oid());
+}
+
+async function pushWithRetry(credentials, { requestId, onProgress } = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            onProgress?.({ phase: 'push', message: 'Pushing changes..', requestId });
+            await git.push({
+                fs: gitFs,
+                http: gitHttp,
+                dir: HOME_DIR,
+                remote: REMOTE_NAME,
+                ref: BRANCH,
+                onAuth: createGitAuth(credentials),
+                onProgress: makeGitProgressHandler(onProgress, requestId)
+            });
+            return { status: 'synced' };
+        } catch (error) {
+            if (attempt === 0 && isPushRejection(error)) {
+                onProgress?.({ phase: 'fetch', message: 'Remote moved, retrying merge..', requestId });
+                const remoteOid = await fetchRemote(credentials, { requestId, onProgress });
+                const localOid = await resolveLocalHead();
+                if (remoteOid && remoteOid !== localOid) {
+                    const merged = await mergeRemote(credentials, remoteOid, localOid);
+                    if (merged.conflict) {
+                        await writeMergeMetadata(remoteOid);
+                        const message = 'Merge conflict in ' + merged.files.length + ' file(s). Resolve them and press Sync.';
+                        onProgress?.({ phase: 'conflict', message, requestId });
+                        return { status: 'conflict', files: merged.files, summary: message };
+                    }
+                }
+                continue;
+            }
+            throw error;
+        }
+    }
+    throw new Error('Failed to push changes');
+}
+
+function isPushRejection(error) {
+    return error?.code === 'PushRejectedError'
+        || error?.code === 'GitPushError'
+        || /not-fast-forward|not a simple fast-forward|Push rejected/i.test(error?.message || '');
+}
+
+// ---------------------------------------------------------------------------
+// Merge conflict lifecycle
+// ---------------------------------------------------------------------------
+
+async function completeMerge(credentials, { requestId, onProgress } = {}) {
+    const conflictFiles = await listConflictFiles();
+    const unresolved = await findUnresolvedConflicts(conflictFiles);
+
+    if (unresolved.length > 0) {
+        const message = 'Conflict markers remain in ' + unresolved.length + ' file(s): ' + unresolved.join(', ');
+        onProgress?.({ phase: 'conflict', message, requestId });
+        return {
+            status: 'conflict',
+            files: conflictFiles,
+            unresolved,
+            summary: message
+        };
+    }
+
+    onProgress?.({ phase: 'merge', message: 'Completing merge..', requestId });
+    const remoteOid = (await readText(MERGE_HEAD_PATH)).trim();
+    const localOid = await resolveLocalHead();
+    await stageAllChanges();
+
+    const author = makeAuthor(credentials);
+    await git.commit({
+        fs: gitFs,
+        dir: HOME_DIR,
+        ref: 'refs/heads/' + BRANCH,
+        message: 'Merge remote changes',
+        author,
+        committer: author,
+        parent: [localOid, remoteOid]
+    });
+
+    await removeMergeMetadata();
+
+    const pushed = await pushWithRetry(credentials, { requestId, onProgress });
+    if (pushed.status === 'conflict') {
+        return pushed;
+    }
+
+    onProgress?.({ phase: 'done', message: 'Sync complete.', requestId });
+    return { status: 'synced', summary: 'Merge completed and pushed.' };
+}
+
+async function buildConflictStatus() {
+    const files = await listConflictFiles();
+    return {
+        status: 'conflict',
+        summary: files.length > 0
+            ? 'Resolve merge conflicts in ' + files.length + ' file(s).'
+            : 'Merge in progress.',
+        breakdown: { localChanges: 0, remoteChanges: 0, conflicts: files.length },
+        files
+    };
+}
+
+async function isMergeInProgress() {
+    return pathExists(MERGE_HEAD_PATH);
+}
+
+async function writeMergeMetadata(remoteOid) {
+    await fs.writeFile(MERGE_HEAD_PATH, remoteOid + '\n');
+    await fs.writeFile(MERGE_MSG_PATH, 'Merge remote changes\n');
+}
+
+async function removeMergeMetadata() {
+    await removeFileIfExists(MERGE_HEAD_PATH);
+    await removeFileIfExists(MERGE_MSG_PATH);
+}
+
+async function listConflictFiles() {
+    return listUnmergedPaths();
+}
+
+async function listUnmergedPaths() {
+    const entries = await getIndexEntries();
+    return [...new Set(entries.filter((entry) => entry.stage !== 0).map((entry) => entry.path))].sort();
+}
+
+async function getIndexEntries() {
+    const bytes = await readBytes('/home/.git/index');
+    return parseIndexEntries(bytes);
+}
+
+// Parse .git/index (v2/v3) to find unmerged (stage 1/2/3) paths. isomorphic-git
+// does not expose index stages through its public API.
+function parseIndexEntries(bytes) {
+    if (!bytes || bytes.byteLength < 12) {
+        return [];
+    }
+    const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    if (magic !== 'DIRC') {
+        return [];
+    }
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const version = view.getUint32(4);
+    const count = view.getUint32(8);
+    if (version !== 2 && version !== 3) {
+        return [];
+    }
+
+    const decoder = new TextDecoder();
+    const entries = [];
+    let offset = 12;
+
+    for (let i = 0; i < count && offset + 62 <= bytes.byteLength; i += 1) {
+        const entryStart = offset;
+        const flags = view.getUint16(offset + 60);
+        const stage = (flags >> 12) & 0x3;
+        let pathOffset = offset + 62;
+        if (version >= 3 && (flags & 0x4000) !== 0) {
+            pathOffset += 2;
+        }
+
+        const nameLength = flags & 0x0fff;
+        let pathEnd;
+        if (nameLength < 0x0fff) {
+            pathEnd = pathOffset + nameLength;
+        } else {
+            pathEnd = pathOffset;
+            while (pathEnd < bytes.byteLength && bytes[pathEnd] !== 0) {
+                pathEnd += 1;
+            }
+        }
+        if (pathEnd > bytes.byteLength) {
+            break;
+        }
+
+        entries.push({
+            path: decoder.decode(bytes.subarray(pathOffset, pathEnd)),
+            stage
         });
+
+        const entryLength = pathEnd - entryStart;
+        const paddedLength = Math.ceil((entryLength + 1) / 8) * 8;
+        offset = entryStart + paddedLength;
     }
 
-    return awsSdkPromise;
+    return entries;
 }
 
-async function runS3Request(makeRequest) {
-    try {
-        return await makeRequest();
-    } catch (error) {
-        logSyncError('s3:request-failed', error);
-        throw normalizeS3Error(error);
+async function findUnresolvedConflicts(files) {
+    const unresolved = [];
+    for (const filepath of files) {
+        let text;
+        try {
+            text = await fs.readFile(joinPath(HOME_DIR, filepath), { encoding: 'utf8' });
+        } catch {
+            continue; // missing file means the resolution is a deletion
+        }
+        if (hasConflictMarkers(text)) {
+            unresolved.push(filepath);
+        }
     }
+    return unresolved;
 }
 
-function normalizeS3Error(error) {
-    if (error?.code === 'NetworkingError' && /Network Failure/i.test(error.message || '')) {
-        const wrapped = new Error('S3 request failed in the browser. Check the bucket CORS policy for this origin.');
-        wrapped.code = 'cors';
+function hasConflictMarkers(text) {
+    let hasStart = false;
+    let hasEnd = false;
+    for (const line of String(text).split(/\r?\n/)) {
+        if (line.startsWith('<<<<<<< ')) {
+            hasStart = true;
+        } else if (line.startsWith('>>>>>>> ')) {
+            hasEnd = true;
+        }
+        if (hasStart && hasEnd) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Divergence helpers (for status breakdown)
+// ---------------------------------------------------------------------------
+
+async function describeDivergence(localOid, remoteOid) {
+    if (!localOid || !remoteOid || localOid === remoteOid) {
+        return { localFiles: 0, remoteFiles: 0 };
+    }
+
+    const bases = await git.findMergeBase({
+        fs: gitFs,
+        dir: HOME_DIR,
+        oids: [localOid, remoteOid]
+    });
+    const baseOid = bases?.[0] || null;
+
+    if (baseOid === localOid) {
+        return { localFiles: 0, remoteFiles: await countTreeDiff(localOid, remoteOid) };
+    }
+    if (baseOid === remoteOid) {
+        return { localFiles: await countTreeDiff(remoteOid, localOid), remoteFiles: 0 };
+    }
+    return {
+        localFiles: await countTreeDiff(baseOid, localOid),
+        remoteFiles: await countTreeDiff(baseOid, remoteOid)
+    };
+}
+
+async function countTreeDiff(fromOid, toOid) {
+    if (!fromOid || fromOid === toOid) {
+        return toOid ? countTreeFiles(toOid) : 0;
+    }
+
+    let count = 0;
+    await git.walk({
+        fs: gitFs,
+        dir: HOME_DIR,
+        trees: [git.TREE({ ref: fromOid }), git.TREE({ ref: toOid })],
+        map: async (filepath, [fromEntry, toEntry]) => {
+            if (filepath === '.') {
+                return;
+            }
+            if (!fromEntry || !toEntry) {
+                count += 1;
+                return;
+            }
+            const fromType = await fromEntry.type();
+            const toType = await toEntry.type();
+            if (fromType !== toType) {
+                count += 1;
+                return;
+            }
+            if (fromType === 'tree') {
+                return;
+            }
+            if ((await fromEntry.oid()) !== (await toEntry.oid())) {
+                count += 1;
+            }
+        }
+    });
+    return count;
+}
+
+async function countTreeFiles(ref) {
+    let count = 0;
+    await git.walk({
+        fs: gitFs,
+        dir: HOME_DIR,
+        trees: [git.TREE({ ref })],
+        map: async (filepath, [entry]) => {
+            if (filepath === '.' || !entry) {
+                return;
+            }
+            if ((await entry.type()) !== 'tree') {
+                count += 1;
+            }
+        }
+    });
+    return count;
+}
+
+// ---------------------------------------------------------------------------
+// Git loading + auth + misc helpers
+// ---------------------------------------------------------------------------
+
+function ensureGitLoaded() {
+    if (git && gitHttp) {
+        return Promise.resolve();
+    }
+    if (!gitLoadPromise) {
+        gitLoadPromise = loadScript(GIT_SCRIPT_URL)
+            .then(() => loadScript(GIT_HTTP_SCRIPT_URL))
+            .then(() => {
+                git = globalThis.git;
+                gitHttp = globalThis.GitHttp;
+                if (!git || typeof git.clone !== 'function') {
+                    throw new Error('isomorphic-git failed to load');
+                }
+                if (!gitHttp || typeof gitHttp.request !== 'function') {
+                    throw new Error('Git HTTP client failed to load');
+                }
+            })
+            .catch((error) => {
+                gitLoadPromise = null;
+                throw error;
+            });
+    }
+    return gitLoadPromise;
+}
+
+function loadScript(src) {
+    return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = false;
+        script.addEventListener('load', () => resolve(), { once: true });
+        script.addEventListener('error', () => reject(new Error('Failed to load ' + src)), { once: true });
+        document.head.appendChild(script);
+    });
+}
+
+function createGitAuth(credentials) {
+    const pat = credentials?.githubPat || '';
+    return async () => ({
+        username: 'x-access-token',
+        password: pat
+    });
+}
+
+function makeAuthor(credentials) {
+    const now = new Date();
+    return {
+        name: credentials.name,
+        email: credentials.email,
+        timestamp: now.getTime(),
+        timezoneOffset: now.getTimezoneOffset()
+    };
+}
+
+function buildCommitMessage() {
+    return 'flare: sync ' + new Date().toISOString();
+}
+
+function makeGitProgressHandler(onProgress, requestId) {
+    let lastKey = '';
+    return (event) => {
+        if (!onProgress || !event?.phase) {
+            return;
+        }
+        const total = Number.isFinite(event.total) && event.total > 0 ? event.total : null;
+        const pct = total ? Math.round((event.loaded / total) * 100) : null;
+        const step = pct === null ? event.phase : Math.floor(pct / 10) * 10;
+        const key = event.phase + ':' + step;
+        if (key === lastKey) {
+            return;
+        }
+        lastKey = key;
+        onProgress({
+            phase: 'progress',
+            message: pct === null ? event.phase : event.phase + ' ' + pct + '%',
+            requestId,
+            completed: total ? event.loaded : undefined,
+            total: total || undefined
+        });
+    };
+}
+
+function normalizeSyncError(error) {
+    if (!error?.code) {
+        if (error instanceof TypeError && /failed to fetch|network/i.test(error.message || '')) {
+            const wrapped = new Error('Could not reach GitHub. Check your connection.');
+            wrapped.code = 'network';
+            wrapped.cause = error;
+            return wrapped;
+        }
+        return error;
+    }
+
+    if (error.code === 'HttpError') {
+        const status = error.data?.statusCode;
+        let wrapped;
+        if (status === 401 || status === 403) {
+            wrapped = new Error('GitHub authentication failed. Check the personal access token in Sync settings.');
+            wrapped.code = 'auth-failed';
+        } else if (status === 404) {
+            wrapped = new Error('GitHub repository ' + EXPECTED_REPO + ' was not found.');
+            wrapped.code = 'repo-not-found';
+        } else {
+            wrapped = new Error('GitHub request failed (' + status + ' ' + (error.data?.statusMessage || '') + ').');
+            wrapped.code = 'git-http';
+        }
+        wrapped.cause = error;
+        return wrapped;
+    }
+
+    if (error.code === 'UnknownTransportError' || error.code === 'SmartHttpError' ||
+        error.code === 'UrlParseError' || error.code === 'EmptyServerResponseError') {
+        const wrapped = new Error('Could not reach GitHub. Check your connection.');
+        wrapped.code = 'network';
         wrapped.cause = error;
         return wrapped;
     }
@@ -750,223 +979,96 @@ function normalizeS3Error(error) {
     return error;
 }
 
-async function listAll(root) {
-    const paths = [];
-    let entries;
-
-    try {
-        entries = await fs.promises.readdir(root);
-    } catch {
-        return paths;
-    }
-
-    for (const name of entries) {
-        const childPath = joinPath(root, name);
-
-        try {
-            const nested = await fs.promises.readdir(childPath);
-            if (Array.isArray(nested)) {
-                paths.push(...await listAll(childPath));
-                continue;
-            }
-        } catch {
-            paths.push(childPath);
-        }
-    }
-
-    return paths;
+function timestampSlug() {
+    return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
 async function readText(path) {
-    return fs.promises.readFile(path, { encoding: 'utf8' });
+    return fs.readFile(path, { encoding: 'utf8' });
 }
 
 async function readBytes(path) {
-    return toUint8Array(await fs.promises.readFile(path));
-}
-
-async function writeText(path, text) {
-    await ensureDir(parentDir(path));
-    await fs.promises.writeFile(path, text);
-}
-
-async function writeBytes(path, bytes) {
-    await ensureDir(parentDir(path));
-    await fs.promises.writeFile(path, bytes);
-}
-
-async function removeMany(paths) {
-    for (const path of paths) {
-        try {
-            await fs.promises.unlink(path);
-            logSyncDebug('local:delete:complete', { path });
-        } catch (error) {
-            logSyncError('local:delete:failed', error, { path });
-        }
-    }
-}
-
-async function exists(path) {
-    try {
-        await fs.promises.stat(path);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-async function ensureDir(path) {
-    if (!path || path === '/') {
-        return;
-    }
-
-    const parts = path.split('/').filter(Boolean);
-    let current = '';
-
-    for (const part of parts) {
-        current += '/' + part;
-        try {
-            await fs.promises.mkdir(current);
-        } catch {
-        }
-    }
-}
-
-async function getHash(path) {
-    const bytes = await readBytes(path);
-    return getHashForBytes(bytes);
-}
-
-async function getHashForBytes(bytes) {
-    const SparkMD5 = await loadSparkMd5();
-    const normalized = toUint8Array(bytes);
-    const buffer = normalized.byteOffset === 0 && normalized.byteLength === normalized.buffer.byteLength
-        ? normalized.buffer
-        : normalized.buffer.slice(normalized.byteOffset, normalized.byteOffset + normalized.byteLength);
-    return SparkMD5.ArrayBuffer.hash(buffer);
+    const value = await fs.readFile(path);
+    return toUint8Array(value);
 }
 
 function toUint8Array(value) {
     if (value instanceof Uint8Array) {
         return value;
     }
-
     if (value instanceof ArrayBuffer) {
         return new Uint8Array(value);
     }
-
-    if (typeof value === 'string') {
-        return new TextEncoder().encode(value);
+    if (ArrayBuffer.isView(value)) {
+        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     }
-
-    if (value == null) {
-        return new Uint8Array();
-    }
-
-    return new Uint8Array(value);
+    return new Uint8Array(value || []);
 }
 
-function normalizeStoredHash(hash) {
-    if (typeof hash !== 'string') {
-        return null;
+async function removeTree(path) {
+    let stats;
+    try {
+        stats = await fs.stat(path);
+    } catch {
+        return;
     }
-
-    const value = hash.trim().toLowerCase().replace(/^"|"$/g, '');
-    if (!/^[0-9a-f]+$/.test(value) || value.length !== MD5_HEX_LENGTH) {
-        return null;
+    if (!stats.isDirectory()) {
+        await removeFileIfExists(path);
+        return;
     }
-
-    return value;
+    const entries = await fs.readdir(path).catch(() => []);
+    for (const name of entries) {
+        await removeTree(joinPath(path, name));
+    }
+    try {
+        await fs.rmdir(path);
+    } catch {
+        // best effort
+    }
 }
 
-function loadSparkMd5() {
-    if (window.SparkMD5) {
-        return Promise.resolve(window.SparkMD5);
+async function statOrNull(path) {
+    try {
+        return await fs.stat(path);
+    } catch {
+        return null;
     }
+}
 
-    if (!sparkMd5Promise) {
-        sparkMd5Promise = new Promise((resolve, reject) => {
-            const existing = document.querySelector('script[data-flare-spark-md5]');
-            if (existing) {
-                existing.addEventListener('load', () => resolve(window.SparkMD5), { once: true });
-                existing.addEventListener('error', () => reject(new Error('Failed to load SparkMD5')), { once: true });
-                return;
+async function pathExists(path) {
+    return Boolean(await statOrNull(path));
+}
+
+async function removeFileIfExists(path) {
+    try {
+        await fs.unlink(path);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn('[sync] unlink failed', { path, message: error?.message });
+        }
+    }
+}
+
+async function removeWorktreeFile(filepath) {
+    const fullPath = joinPath(HOME_DIR, filepath);
+    await removeFileIfExists(fullPath);
+    await cleanupEmptyParents(parentDir(fullPath));
+}
+
+async function cleanupEmptyParents(dir) {
+    let current = dir;
+    while (current && current !== HOME_DIR && current !== '/') {
+        try {
+            const entries = await fs.readdir(current);
+            if (entries.length > 0) {
+                break;
             }
-
-            const script = document.createElement('script');
-            script.src = SPARK_MD5_URL;
-            script.async = true;
-            script.dataset.flareSparkMd5 = 'true';
-            script.addEventListener('load', () => resolve(window.SparkMD5), { once: true });
-            script.addEventListener('error', () => reject(new Error('Failed to load SparkMD5')), { once: true });
-            document.head.appendChild(script);
-        });
+            await fs.rmdir(current);
+        } catch {
+            break;
+        }
+        current = parentDir(current);
     }
-
-    return sparkMd5Promise;
-}
-
-function hasPendingTasks(tasks) {
-    return Object.keys(tasks.upload).length > 0
-        || Object.keys(tasks.download).length > 0
-        || Object.keys(tasks.localDelete).length > 0
-        || Object.keys(tasks.remoteDelete).length > 0;
-}
-
-function getTaskBreakdown(tasks) {
-    return {
-        upload: Object.keys(tasks.upload).length,
-        download: Object.keys(tasks.download).length,
-        localDelete: Object.keys(tasks.localDelete).length,
-        remoteDelete: Object.keys(tasks.remoteDelete).length
-    };
-}
-
-function summarizeTasks(tasks) {
-    const breakdown = getTaskBreakdown(tasks);
-
-    return [
-        'upload=' + breakdown.upload,
-        'download=' + breakdown.download,
-        'localDelete=' + breakdown.localDelete,
-        'remoteDelete=' + breakdown.remoteDelete,
-        'error=' + String(Boolean(tasks.error))
-    ].join(', ');
-}
-
-function logSyncDebug(message, details) {
-    if (details === undefined) {
-        console.log(SYNC_LOG_PREFIX, message);
-        return;
-    }
-
-    console.log(SYNC_LOG_PREFIX, message, details);
-}
-
-function logSyncWarn(message, details) {
-    if (details === undefined) {
-        console.warn(SYNC_LOG_PREFIX, message);
-        return;
-    }
-
-    console.warn(SYNC_LOG_PREFIX, message, details);
-}
-
-function logSyncError(message, error, details) {
-    if (details === undefined) {
-        console.error(SYNC_LOG_PREFIX, message, error);
-        return;
-    }
-
-    console.error(SYNC_LOG_PREFIX, message, details, error);
-}
-
-function normalizePrefix(prefix) {
-    return (prefix || '').replace(/^\/+|\/+$/g, '');
-}
-
-function toRemoteKey(filesPrefix, path) {
-    return filesPrefix + path.replace(/^\//, '');
 }
 
 function joinPath(base, name) {
@@ -976,43 +1078,33 @@ function joinPath(base, name) {
 function parentDir(path) {
     const parts = path.split('/');
     parts.pop();
-    const value = parts.join('/');
-    return value || '/';
-}
-
-async function readResponseBody(body) {
-    if (!body) {
-        return new Uint8Array();
-    }
-
-    if (body instanceof Uint8Array) {
-        return body;
-    }
-
-    if (body instanceof ArrayBuffer) {
-        return new Uint8Array(body);
-    }
-
-    const buffer = await new Response(body).arrayBuffer();
-    return new Uint8Array(buffer);
+    return parts.join('/') || '/';
 }
 
 function acquireSyncLock() {
-    const key = 'flare-sync-lock';
     const now = Date.now();
-    const current = localStorage.getItem(key);
+    let current = null;
+    try {
+        current = localStorage.getItem(SYNC_LOCK_KEY);
+    } catch {
+        return () => {};
+    }
 
     if (current) {
         const timestamp = Number(current);
-        if (Number.isFinite(timestamp) && now - timestamp < 30000) {
+        if (Number.isFinite(timestamp) && now - timestamp < SYNC_LOCK_TTL_MS) {
             return null;
         }
     }
 
-    localStorage.setItem(key, String(now));
+    localStorage.setItem(SYNC_LOCK_KEY, String(now));
     return () => {
-        if (localStorage.getItem(key) === String(now)) {
-            localStorage.removeItem(key);
+        try {
+            if (localStorage.getItem(SYNC_LOCK_KEY) === String(now)) {
+                localStorage.removeItem(SYNC_LOCK_KEY);
+            }
+        } catch {
+            // ignore
         }
     };
 }

@@ -1,27 +1,24 @@
 import { fs as sharedFs, FlareFS } from '/libs/flare/fs.js';
+import { invoke } from '/libs/flare/native.js';
+import {
+    hasValidCredentials,
+    inspectSyncState,
+    performSync,
+    readSavedCredentials
+} from './sync.js';
 
-const SYNC_ORIGIN = window.location.origin;
-const SYNC_SOURCE = 'flare-sync';
-const SYNC_URL = '/apps/sync/index.html';
-const IFRAME_TIMEOUT_MS = 5000;
+const SYNC_APP_URL = 'flare:///apps/sync/';
 const FONT_AWESOME_STYLES = [
     '/libs/fontawesome/css/fontawesome.min.css',
     '/libs/fontawesome/css/solid.min.css'
 ];
-const DIRTY_EXCLUDED_PATHS = new Set([
-    '/home/.sync/.local',
-    '/home/.sync/.remote',
-    '/home/.sync/log.txt'
-]);
+const GIT_DIR_PREFIX = '/home/.git';
 
 const STATUS_META = {
-    connecting: { label: 'Connecting..', icon: 'fa-link', tone: 'pending' },
     checking: { label: 'Checking..', icon: 'fa-arrows-rotate', tone: 'pending', spin: true },
     syncing: { label: 'Syncing..', icon: 'fa-arrows-rotate', tone: 'pending', spin: true },
-    upload: { label: 'Uploading', icon: 'fa-cloud-arrow-up', tone: 'pending' },
-    download: { label: 'Downloading', icon: 'fa-cloud-arrow-down', tone: 'pending' },
-    removing: { label: 'Removing', icon: 'fa-trash', tone: 'warning' },
     'needs-sync': { label: 'Needs sync', icon: 'fa-rotate', tone: 'warning' },
+    conflict: { label: 'Conflicts', icon: 'fa-code-merge', tone: 'warning' },
     'up-to-date': { label: 'Up-to-date', icon: 'fa-circle-check', tone: 'success' },
     offline: { label: 'Offline', icon: 'fa-cloud-slash', tone: 'muted' },
     error: { label: 'Error', icon: 'fa-circle-exclamation', tone: 'danger' },
@@ -30,14 +27,10 @@ const STATUS_META = {
 };
 
 const STATUS_BREAKDOWN_META = {
-    upload: { label: 'Upload', icon: 'fa-cloud-arrow-up' },
-    download: { label: 'Download', icon: 'fa-cloud-arrow-down' },
-    localDelete: { label: 'Local delete', icon: 'fa-trash' },
-    remoteDelete: { label: 'Remote delete', icon: 'fa-trash-arrow-up' }
+    localChanges: { label: 'Local changes', icon: 'fa-pen-to-square' },
+    remoteChanges: { label: 'Remote changes', icon: 'fa-cloud-arrow-down' }
 };
 
-let syncFrame = null;
-let syncReady = false;
 let syncButton = null;
 let statusNode = null;
 let statusIconNode = null;
@@ -47,23 +40,22 @@ let statusPopoverNode = null;
 let statusPopoverListNode = null;
 let progressNode = null;
 let progressCountNode = null;
-let setupLink = null;
-let syncRequestCounter = 0;
-let iframeTimeout = null;
+let actionLink = null;
 let isSyncing = false;
 let reloadAfterCheck = false;
 let localDirty = false;
-let currentStatusKey = 'connecting';
+let currentStatusKey = 'checking';
 let syncStatusBreakdown = null;
-let syncStatusDetailsPending = false;
+let currentConflictFiles = [];
+let statusSeq = 0;
+let actionSeq = 0;
 
 ensureFontAwesomeStyles();
 mountSyncBar();
 patchLightningFs();
-ensureSyncFrame();
-window.addEventListener('message', handleMessage);
 document.addEventListener('click', handleDocumentClick);
 document.addEventListener('keydown', handleDocumentKeydown);
+void refreshStatus();
 
 function ensureFontAwesomeStyles() {
     for (const href of FONT_AWESOME_STYLES) {
@@ -177,7 +169,9 @@ function mountSyncBar() {
         top: calc(100% + 6px);
         left: 22px;
         min-width: 164px;
-        max-width: min(220px, calc(100vw - 24px));
+        max-width: min(260px, calc(100vw - 24px));
+        max-height: 60vh;
+        overflow-y: auto;
         padding: 7px 8px;
         border: 1px solid rgba(255, 255, 255, 0.14);
         border-radius: 10px;
@@ -214,6 +208,14 @@ function mountSyncBar() {
     .flare-sync-status-row-count {
         font-variant-numeric: tabular-nums;
         color: #fff4dc;
+    }
+
+    .flare-sync-status-row-file {
+        grid-template-columns: 14px minmax(0, 1fr);
+    }
+
+    .flare-sync-status-row-file-label {
+        overflow-wrap: anywhere;
     }
 
     .flare-sync-progress {
@@ -254,8 +256,12 @@ function mountSyncBar() {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        padding: 0;
+        border: 0;
+        background: transparent;
         color: #f3c992;
-        text-decoration: none;
+        font: inherit;
+        cursor: pointer;
     }
 
     .flare-sync-link[hidden] {
@@ -326,7 +332,7 @@ function mountSyncBar() {
     statusPopoverNode.append(statusPopoverListNode);
 
     statusNode.append(statusIconNode, statusTextNode, statusInfoButton, statusPopoverNode);
-    setStatus('connecting');
+    setStatus('checking');
 
     progressNode = document.createElement('span');
     progressNode.className = 'flare-sync-progress';
@@ -336,127 +342,114 @@ function mountSyncBar() {
     progressCountNode.className = 'flare-sync-progress-count';
     progressNode.append(progressCountNode);
 
-    setupLink = document.createElement('a');
-    setupLink.className = 'flare-sync-link';
-    setupLink.href = '/apps/sync/';
-    setupLink.append(createSyncIcon('fa-screwdriver-wrench'), createSyncLabel('Open setup', 'flare-sync-link-text'));
-    setupLink.hidden = true;
+    actionLink = document.createElement('button');
+    actionLink.className = 'flare-sync-link';
+    actionLink.type = 'button';
+    actionLink.hidden = true;
+    actionLink.addEventListener('click', openSyncApp);
 
-    bar.append(syncButton, statusNode, progressNode, setupLink);
+    bar.append(syncButton, statusNode, progressNode, actionLink);
     document.body.prepend(bar);
 }
 
-function ensureSyncFrame() {
-    if (syncFrame) {
-        return;
-    }
-
-    setStatus('Connecting..');
-    setStatus('connecting');
-    syncFrame = document.createElement('iframe');
-    syncFrame.hidden = true;
-    syncFrame.src = SYNC_URL;
-    syncFrame.addEventListener('load', startIframeTimeout, { once: true });
-    document.body.appendChild(syncFrame);
-    startIframeTimeout();
-}
-
-function startIframeTimeout() {
-    clearTimeout(iframeTimeout);
-    iframeTimeout = window.setTimeout(() => {
-        if (!syncReady) {
-            setStatus('offline');
-            setSyncEnabled(false);
+async function refreshStatus() {
+    const seq = ++statusSeq;
+    try {
+        const credentials = await readSavedCredentials();
+        if (seq !== statusSeq) {
+            return;
         }
-    }, IFRAME_TIMEOUT_MS);
+        if (!hasValidCredentials(credentials)) {
+            handleSyncStatus({ status: 'setup-needed' });
+            return;
+        }
+        if (!navigator.onLine) {
+            handleSyncStatus({ status: 'offline' });
+            return;
+        }
+
+        if (!isSyncing) {
+            setStatus('checking');
+        }
+        const inspection = await inspectSyncState(credentials, {
+            requestId: String(++actionSeq),
+            onProgress: handleCheckProgress
+        });
+        if (seq !== statusSeq) {
+            return;
+        }
+        handleSyncStatus(inspection);
+    } catch (error) {
+        if (seq !== statusSeq) {
+            return;
+        }
+        console.error('[syncbar]', 'check failed', error);
+        reloadAfterCheck = false;
+        clearProgress();
+        setStatus('error');
+        setSyncEnabled(false);
+        showActionLink(error?.code === 'setup-needed' || error?.code === 'auth-failed' ||
+            error?.code === 'repo-not-found' ? 'setup' : null);
+    }
 }
 
-function handleMessage(event) {
-    if (event.origin !== SYNC_ORIGIN) {
-        return;
-    }
-
-    if (event.data?.source !== SYNC_SOURCE) {
-        return;
-    }
-
-    console.log('[syncbar]', 'message', {
-        type: event.data.type,
-        requestId: event.data.requestId,
-        payload: event.data.payload
-    });
-
-    if (event.data.type === 'sync-ready') {
-        syncReady = true;
-        clearTimeout(iframeTimeout);
+function handleCheckProgress(payload) {
+    if (Number.isFinite(payload?.total) && payload.total > 0) {
+        setProgress(payload.completed ?? 0, payload.total);
+    } else {
         clearProgress();
-        setStatus('checking');
-        sendSyncMessage('check');
+    }
+    setStatus('checking', payload?.message || STATUS_META.checking.label);
+}
+
+async function handleSyncClick() {
+    if (isSyncing) {
         return;
     }
 
-    if (event.data.type === 'sync-status') {
-        handleSyncStatus(event.data.payload || { status: 'offline' });
-        return;
-    }
+    isSyncing = true;
+    localDirty = false;
+    reloadAfterCheck = false;
+    clearProgress();
+    setStatus('syncing');
+    setSyncEnabled(false);
+    showActionLink(null);
 
-    if (event.data.type === 'sync-progress') {
-        handleSyncProgress(event.data.payload || {});
-        return;
-    }
-
-    if (event.data.type === 'sync-complete') {
-        isSyncing = false;
-        localDirty = false;
-        reloadAfterCheck = true;
-        console.log('[syncbar]', 'sync-complete; requesting post-sync check', {
-            requestId: event.data.requestId,
-            payload: event.data.payload
+    try {
+        const result = await performSync({
+            requestId: String(++actionSeq),
+            onProgress: handleSyncProgress
         });
+        isSyncing = false;
         clearProgress();
+        reloadAfterCheck = result?.status !== 'conflict';
         setStatus('checking');
-        sendSyncMessage('check');
-        return;
-    }
-
-    if (event.data.type === 'sync-error') {
+        await refreshStatus();
+    } catch (error) {
         isSyncing = false;
         reloadAfterCheck = false;
-        console.error('[syncbar]', 'sync-error', {
-            requestId: event.data.requestId,
-            payload: event.data.payload
-        });
         clearProgress();
+        console.error('[syncbar]', 'sync failed', error);
         setStatus('failed');
-        showSetupLink(event.data.payload?.code === 'setup-needed');
+        showActionLink(error?.code === 'setup-needed' || error?.code === 'auth-failed' ||
+            error?.code === 'repo-not-found' ? 'setup' : null);
         setSyncEnabled(true);
     }
 }
 
 function handleSyncProgress(payload) {
-    const phase = payload.phase;
-
-    if (phase === 'upload' || phase === 'download') {
-        setStatus(phase);
-        if (Number.isFinite(payload.total) && payload.total > 0) {
-            setProgress(payload.completed ?? 0, payload.total);
-        }
+    if (payload?.phase === 'conflict') {
+        clearProgress();
+        setStatus('conflict');
         return;
     }
 
-    clearProgress();
-
-    if (phase === 'local-delete' || phase === 'remote-delete') {
-        setStatus('removing');
-        return;
+    if (Number.isFinite(payload?.total) && payload.total > 0) {
+        setProgress(payload.completed ?? 0, payload.total);
+    } else {
+        clearProgress();
     }
-
-    if (phase === 'noop') {
-        setStatus('up-to-date');
-        return;
-    }
-
-    setStatus('syncing', payload.message || STATUS_META.syncing.label);
+    setStatus('syncing', payload?.message || STATUS_META.syncing.label);
 }
 
 function handleSyncStatus(payload) {
@@ -465,75 +458,75 @@ function handleSyncStatus(payload) {
     isSyncing = false;
     clearProgress();
     syncStatusBreakdown = payload?.breakdown || null;
-    syncStatusDetailsPending = false;
-    renderStatusBreakdown();
+    currentConflictFiles = Array.isArray(payload?.files) ? payload.files : [];
 
     if (reloadAfterCheck) {
         reloadAfterCheck = false;
         if (status === 'up-to-date') {
-            console.log('[syncbar]', 'post-sync check is up-to-date; reloading page');
             window.location.reload();
             return;
         }
+    }
 
-        console.warn('[syncbar]', 'post-sync check did not resolve to up-to-date', { status });
+    if (status === 'conflict') {
+        setStatus('conflict');
+        setSyncEnabled(true);
+        showActionLink('resolve');
+        return;
     }
 
     if (localDirty) {
-        console.log('[syncbar]', 'status resolved to local dirty override', { status });
         setStatus('needs-sync');
-        setSyncEnabled(syncReady && !isSyncing);
-        showSetupLink(false);
+        setSyncEnabled(true);
+        showActionLink(null);
         return;
     }
 
     if (status === 'needs-sync') {
-        console.log('[syncbar]', 'status branch', { status });
         setStatus('needs-sync');
         setSyncEnabled(true);
-        showSetupLink(false);
+        showActionLink(null);
         return;
     }
 
     if (status === 'up-to-date') {
-        console.log('[syncbar]', 'status branch', { status });
         setStatus('up-to-date');
         setSyncEnabled(false);
-        showSetupLink(false);
+        showActionLink(null);
         return;
     }
 
     if (status === 'setup-needed') {
-        console.log('[syncbar]', 'status branch', { status });
         setStatus('setup-needed');
         setSyncEnabled(false);
-        showSetupLink(true);
+        showActionLink('setup');
         return;
     }
 
     if (status === 'error') {
-        console.warn('[syncbar]', 'status branch', { status });
         setStatus('error');
         setSyncEnabled(false);
-        showSetupLink(false);
+        showActionLink(payload?.code === 'auth-failed' || payload?.code === 'repo-not-found' ? 'setup' : null);
         return;
     }
 
-    console.warn('[syncbar]', 'status fell through to offline', { status });
     setStatus('offline');
     setSyncEnabled(false);
-    showSetupLink(false);
+    showActionLink(null);
 }
 
 function markDirty() {
     localDirty = true;
     reloadAfterCheck = false;
+    if (currentStatusKey === 'conflict') {
+        setSyncEnabled(!isSyncing);
+        return;
+    }
     syncStatusBreakdown = null;
-    syncStatusDetailsPending = false;
     clearProgress();
     setStatus('needs-sync');
-    setSyncEnabled(syncReady && !isSyncing);
-    showSetupLink(false);
+    setSyncEnabled(!isSyncing);
+    showActionLink(null);
 }
 
 function patchLightningFs() {
@@ -565,9 +558,7 @@ function wrapMutation(target, methodName) {
     }
 
     const wrapped = function (...args) {
-        const path = args[0];
         const lastArg = args[args.length - 1];
-
         const trackedPaths = getMutationPaths(methodName, args);
 
         if (typeof lastArg === 'function') {
@@ -602,47 +593,17 @@ function wrapMutation(target, methodName) {
 }
 
 function shouldTrackDirtyPath(path) {
-    return !isSyncing && typeof path === 'string' && !DIRTY_EXCLUDED_PATHS.has(path);
+    if (isSyncing || typeof path !== 'string') {
+        return false;
+    }
+    return path !== GIT_DIR_PREFIX && !path.startsWith(GIT_DIR_PREFIX + '/');
 }
 
 function getMutationPaths(methodName, args) {
     if (methodName === 'rename') {
         return [args[0], args[1]];
     }
-
     return [args[0]];
-}
-
-function handleSyncClick() {
-    if (!syncReady || isSyncing) {
-        console.warn('[syncbar]', 'sync click ignored', { syncReady, isSyncing });
-        return;
-    }
-
-    isSyncing = true;
-    console.log('[syncbar]', 'sync click accepted');
-    clearProgress();
-    setStatus('syncing');
-    setSyncEnabled(false);
-    showSetupLink(false);
-    sendSyncMessage('sync');
-}
-
-function sendSyncMessage(type, payload = {}) {
-    if (!syncFrame?.contentWindow) {
-        console.warn('[syncbar]', 'cannot send message; iframe missing', { type, payload });
-        return;
-    }
-
-    const requestId = String(++syncRequestCounter);
-    console.log('[syncbar]', 'send', { type, requestId, payload });
-
-    syncFrame.contentWindow.postMessage({
-        source: SYNC_SOURCE,
-        type,
-        requestId,
-        payload
-    }, SYNC_ORIGIN);
 }
 
 function setStatus(statusKey, labelOverride) {
@@ -658,6 +619,7 @@ function setStatus(statusKey, labelOverride) {
     statusIconNode.replaceChildren(createSyncIcon(meta.icon, meta.spin));
     statusTextNode.textContent = label;
     updateStatusInfoButton();
+    renderStatusBreakdown();
 }
 
 function setProgress(completed, total) {
@@ -688,9 +650,28 @@ function setSyncEnabled(enabled) {
     }
 }
 
-function showSetupLink(visible) {
-    if (setupLink) {
-        setupLink.hidden = !visible;
+function showActionLink(mode) {
+    if (!actionLink) {
+        return;
+    }
+
+    if (!mode) {
+        actionLink.hidden = true;
+        return;
+    }
+
+    const meta = mode === 'resolve'
+        ? { label: 'Resolve', icon: 'fa-code-merge' }
+        : { label: 'Open setup', icon: 'fa-screwdriver-wrench' };
+    actionLink.hidden = false;
+    actionLink.replaceChildren(createSyncIcon(meta.icon), createSyncLabel(meta.label, 'flare-sync-link-text'));
+}
+
+async function openSyncApp() {
+    try {
+        await invoke('flare_open_window', { url: SYNC_APP_URL });
+    } catch (error) {
+        console.warn('[syncbar]', 'could not open sync app', error);
     }
 }
 
@@ -699,7 +680,7 @@ function updateStatusInfoButton() {
         return;
     }
 
-    const visible = currentStatusKey === 'needs-sync';
+    const visible = currentStatusKey === 'needs-sync' || currentStatusKey === 'conflict';
     statusInfoButton.hidden = !visible;
     if (!visible) {
         closeStatusPopover();
@@ -718,14 +699,8 @@ function handleStatusInfoToggle(event) {
 }
 
 function openStatusPopover() {
-    if (!statusPopoverNode || currentStatusKey !== 'needs-sync') {
+    if (!statusPopoverNode || (currentStatusKey !== 'needs-sync' && currentStatusKey !== 'conflict')) {
         return;
-    }
-
-    if (!syncStatusBreakdown && !syncStatusDetailsPending && syncReady && !isSyncing) {
-        syncStatusDetailsPending = true;
-        renderStatusBreakdown();
-        sendSyncMessage('check');
     }
 
     statusPopoverNode.hidden = false;
@@ -760,34 +735,45 @@ function renderStatusBreakdown() {
 
     const rows = [];
 
-    for (const [key, meta] of Object.entries(STATUS_BREAKDOWN_META)) {
-        const row = document.createElement('span');
-        row.className = 'flare-sync-status-row';
+    if (currentStatusKey === 'conflict') {
+        for (const filepath of currentConflictFiles) {
+            const row = document.createElement('span');
+            row.className = 'flare-sync-status-row flare-sync-status-row-file';
 
-        const label = document.createElement('span');
-        label.textContent = meta.label;
+            const label = document.createElement('span');
+            label.className = 'flare-sync-status-row-file-label';
+            label.textContent = filepath;
 
-        const count = document.createElement('span');
-        count.className = 'flare-sync-status-row-count';
-        count.textContent = getBreakdownCountLabel(key);
+            row.append(createSyncIcon('fa-file'), label);
+            rows.push(row);
+        }
 
-        row.append(createSyncIcon(meta.icon), label, count);
-        rows.push(row);
+        if (rows.length === 0) {
+            const row = document.createElement('span');
+            row.className = 'flare-sync-status-row flare-sync-status-row-file';
+            const label = document.createElement('span');
+            label.textContent = 'Merge in progress';
+            row.append(createSyncIcon('fa-code-merge'), label);
+            rows.push(row);
+        }
+    } else {
+        for (const [key, meta] of Object.entries(STATUS_BREAKDOWN_META)) {
+            const row = document.createElement('span');
+            row.className = 'flare-sync-status-row';
+
+            const label = document.createElement('span');
+            label.textContent = meta.label;
+
+            const count = document.createElement('span');
+            count.className = 'flare-sync-status-row-count';
+            count.textContent = String(syncStatusBreakdown?.[key] ?? 0);
+
+            row.append(createSyncIcon(meta.icon), label, count);
+            rows.push(row);
+        }
     }
 
     statusPopoverListNode.replaceChildren(...rows);
-}
-
-function getBreakdownCountLabel(key) {
-    if (syncStatusDetailsPending) {
-        return '...';
-    }
-
-    if (!syncStatusBreakdown) {
-        return '-';
-    }
-
-    return String(syncStatusBreakdown[key] ?? 0);
 }
 
 function createSyncIcon(iconName, spin = false) {

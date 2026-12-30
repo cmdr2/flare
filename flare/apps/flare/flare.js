@@ -9,6 +9,32 @@ if (!globalThis.Buffer) {
 
 installFetchProxy();
 
+function unsupportedSymlinkError() {
+  const error = new Error('symbolic links are not supported');
+  error.code = 'ENOSYS';
+  return error;
+}
+
+const gitFs = {
+  promises: {
+    readFile: (path, options) => fs.readFile(path, options),
+    writeFile: (path, data, options) => fs.writeFile(path, data, options),
+    unlink: (path) => fs.unlink(path),
+    readdir: (path) => fs.readdir(path),
+    mkdir: (path, options) => fs.mkdir(path, options),
+    rmdir: (path) => fs.rmdir(path),
+    stat: (path) => fs.stat(path),
+    lstat: (path) => fs.stat(path),
+    readlink: async () => {
+      throw unsupportedSymlinkError();
+    },
+    symlink: async () => {
+      throw unsupportedSymlinkError();
+    },
+    chmod: (path, mode) => fs.chmod(path, mode)
+  }
+};
+
 const git = globalThis.git;
 const gitHttp = globalThis.GitHttp;
 const appList = document.getElementById('app-list');
@@ -40,32 +66,6 @@ function describeError(error) {
   }
   return error.message || error.code || String(error);
 }
-
-function unsupportedSymlinkError() {
-  const error = new Error('symbolic links are not supported');
-  error.code = 'ENOSYS';
-  return error;
-}
-
-const gitFs = {
-  promises: {
-    readFile: (path, options) => fs.readFile(path, options),
-    writeFile: (path, data, options) => fs.writeFile(path, data, options),
-    unlink: (path) => fs.unlink(path),
-    readdir: (path) => fs.readdir(path),
-    mkdir: (path, options) => fs.mkdir(path, options),
-    rmdir: (path) => fs.rmdir(path),
-    stat: (path) => fs.stat(path),
-    lstat: (path) => fs.stat(path),
-    readlink: async () => {
-      throw unsupportedSymlinkError();
-    },
-    symlink: async () => {
-      throw unsupportedSymlinkError();
-    },
-    chmod: (path, mode) => fs.chmod(path, mode)
-  }
-};
 
 function normalizeRepoUrl(url) {
   let value = String(url || '').trim().toLowerCase();
