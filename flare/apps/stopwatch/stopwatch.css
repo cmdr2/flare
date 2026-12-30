@@ -60,6 +60,12 @@ main {
     min-height: 0;
     overflow: hidden;
 }
+#tab-clock {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
 .tab-panel.active {
     display: flex;
 }
@@ -76,7 +82,10 @@ main {
 
 #clock-run {
     flex: 1 1 0;
-    min-height: 140px;
+    /* Keep enough room for the lap header, a few rows and the controls even
+       when the settings panel is expanded (it scrolls internally). */
+    min-height: 220px;
+    min-height: clamp(190px, 34dvh, 250px);
 }
 .full-width {
     width: 100%;
@@ -416,6 +425,10 @@ button:active {
     flex: 0 1 auto;
     min-height: 44px;
 }
+.settings-panel[open] {
+    /* Keep the settings body readable; short screens scroll the tab instead. */
+    min-height: 140px;
+}
 .settings-panel summary {
     position: sticky;
     top: 0;
@@ -579,6 +592,21 @@ button:focus-visible {
     height: 3px;
     background: var(--accent);
     border-radius: 0 0 3px 3px;
+}
+
+@media (max-height: 720px) {
+    .timer-display {
+        padding: 12px 0 10px;
+    }
+    .total-time {
+        font-size: clamp(2.6rem, 11vw, 3.8rem);
+    }
+    .live-pace {
+        margin-top: 6px;
+    }
+    .lane-rule {
+        margin-top: 8px;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
