@@ -48,7 +48,6 @@ const EXPECTED_REPO = 'github.com/cmdr2/flare';
 const MAIN_BRANCH = 'main';
 
 let apps = [];
-let installed = new Set();
 let pendingApps = new Set();
 let loadToken = 0;
 let updating = false;
@@ -339,14 +338,13 @@ function render() {
     });
     actions.appendChild(openButton);
 
-    const isInstalled = installed.has(app.id) || pendingApps.has(app.id);
     const shortcutButton = document.createElement('button');
     shortcutButton.type = 'button';
     shortcutButton.className = 'app-button';
-    shortcutButton.textContent = isInstalled ? 'Remove shortcut' : 'Install shortcut';
+    shortcutButton.textContent = 'Add Shortcut';
     shortcutButton.disabled = pendingApps.has(app.id);
     shortcutButton.addEventListener('click', () => {
-      void toggleShortcut(app, isInstalled);
+      void addShortcut(app);
     });
     actions.appendChild(shortcutButton);
     info.appendChild(actions);
@@ -356,37 +354,19 @@ function render() {
   }
 }
 
-async function toggleShortcut(app, isInstalled) {
+async function addShortcut(app) {
   pendingApps.add(app.id);
   render();
   setStatus('');
   try {
-    if (isInstalled) {
-      await shortcuts.uninstall(app.id);
-      installed.delete(app.id);
-      setStatus('Removed shortcut for ' + app.name + '.');
-    } else {
-      await shortcuts.install(app.id);
-      installed.add(app.id);
-      setStatus('Shortcut installed for ' + app.name + '.');
-    }
+    await shortcuts.install(app.id);
+    setStatus('Shortcut added for ' + app.name + '.');
   } catch (error) {
     setStatus(describeError(error));
   } finally {
     pendingApps.delete(app.id);
     render();
-    void refreshInstalled();
   }
-}
-
-async function refreshInstalled() {
-  try {
-    const result = await shortcuts.list();
-    installed = new Set(Array.isArray(result) ? result : []);
-  } catch (_error) {
-    installed = new Set();
-  }
-  render();
 }
 
 async function load() {
@@ -405,7 +385,7 @@ async function load() {
     apps = [];
     setStatus('Could not load apps: ' + describeError(error));
   }
-  await refreshInstalled();
+  render();
 }
 
 refreshButton.addEventListener('click', () => {
@@ -413,14 +393,6 @@ refreshButton.addEventListener('click', () => {
 });
 updateButton.addEventListener('click', () => {
   void updateApps();
-});
-window.addEventListener('focus', () => {
-  void refreshInstalled();
-});
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    void refreshInstalled();
-  }
 });
 
 void load();

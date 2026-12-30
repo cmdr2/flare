@@ -273,60 +273,6 @@ fn build_ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Shortcut index (Windows): stored at /home/.flare/shortcuts.json
-// ---------------------------------------------------------------------------
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct ShortcutRecord {
-    app: String,
-    name: String,
-    #[serde(default)]
-    paths: Vec<String>,
-    #[serde(default)]
-    icon: Option<String>,
-}
-
-#[cfg(windows)]
-fn index_path(root: &FlareRoot) -> Result<PathBuf, FsError> {
-    root.resolve("/home/.flare/shortcuts.json")
-}
-
-#[cfg(windows)]
-fn load_index(root: &FlareRoot) -> Vec<ShortcutRecord> {
-    let path = match index_path(root) {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<ShortcutRecord>>(&text).ok())
-        .unwrap_or_default()
-}
-
-#[cfg(windows)]
-fn save_index(root: &FlareRoot, records: &[ShortcutRecord]) {
-    let path = match index_path(root) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    if let Some(parent) = path.parent() {
-        if let Err(err) = std::fs::create_dir_all(parent) {
-            eprintln!("[flare] shortcuts: cannot create index dir: {err}");
-            return;
-        }
-    }
-    match serde_json::to_string_pretty(records) {
-        Ok(json) => {
-            if let Err(err) = std::fs::write(&path, json) {
-                eprintln!("[flare] shortcuts: cannot write index: {err}");
-            }
-        }
-        Err(err) => eprintln!("[flare] shortcuts: cannot serialize index: {err}"),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Windows implementation
 // ---------------------------------------------------------------------------
 
@@ -385,14 +331,14 @@ mod platform_impl {
         fallback
     }
 
-    fn desktop_dir() -> PathBuf {
+    pub(super) fn desktop_dir() -> PathBuf {
         let fallback = std::env::var("USERPROFILE")
             .map(|p| PathBuf::from(p).join("Desktop"))
             .unwrap_or_else(|_| std::env::temp_dir());
         known_folder(&FOLDERID_Desktop, fallback)
     }
 
-    fn start_menu_dir() -> PathBuf {
+    pub(super) fn start_menu_dir() -> PathBuf {
         let fallback = std::env::var("APPDATA")
             .map(|p| PathBuf::from(p).join("Microsoft\\Windows\\Start Menu\\Programs"))
             .unwrap_or_else(|_| std::env::temp_dir());
@@ -511,28 +457,7 @@ mod platform_impl {
             .clone()
             .unwrap_or_else(|| format!("{} on Flare", info.name));
 
-        let mut records = load_index(root);
-        if let Some(pos) = records.iter().position(|record| record.app == info.id) {
-            let old = records.remove(pos);
-            for path in &old.paths {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-
-        let existing_file_names: Vec<String> = records
-            .iter()
-            .flat_map(|record| record.paths.iter())
-            .filter_map(|path| {
-                Path::new(path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_ascii_lowercase())
-            })
-            .collect();
-        let mut file_name = format!("{}.lnk", info.name);
-        if existing_file_names.contains(&file_name.to_ascii_lowercase()) {
-            file_name = format!("{} ({}).lnk", info.name, info.id);
-        }
-
+        let file_name = format!("{}.lnk", info.name);
         let desktop_link = desktop.join(&file_name);
         let start_link = start_menu.join(&file_name);
         if let Some(parent) = start_link.parent() {
@@ -541,51 +466,6 @@ mod platform_impl {
         let aumid = app_user_model_id(&info.id);
         create_lnk(&desktop_link, &exe, &args, &ico_path, &description, &aumid)?;
         create_lnk(&start_link, &exe, &args, &ico_path, &description, &aumid)?;
-
-        records.push(ShortcutRecord {
-            app: info.id.clone(),
-            name: info.name.clone(),
-            paths: vec![
-                desktop_link.to_string_lossy().into_owned(),
-                start_link.to_string_lossy().into_owned(),
-            ],
-            icon: Some(ico_path.to_string_lossy().into_owned()),
-        });
-        save_index(root, &records);
-        Ok(())
-    }
-
-    pub fn list(root: &FlareRoot) -> Vec<String> {
-        let mut records = load_index(root);
-        let before = records.len();
-        records.retain(|record| {
-            record
-                .paths
-                .iter()
-                .any(|path| std::path::Path::new(path).exists())
-        });
-        if records.len() != before {
-            save_index(root, &records);
-        }
-        let mut apps: Vec<String> = records.into_iter().map(|record| record.app).collect();
-        apps.sort();
-        apps.dedup();
-        apps
-    }
-
-    pub fn uninstall(root: &FlareRoot, app: &str) -> Result<(), FsError> {
-        let mut records = load_index(root);
-        let Some(pos) = records.iter().position(|record| record.app == app) else {
-            return Ok(());
-        };
-        let record = records.remove(pos);
-        for path in &record.paths {
-            let _ = std::fs::remove_file(path);
-        }
-        if let Some(icon) = &record.icon {
-            let _ = std::fs::remove_file(icon);
-        }
-        save_index(root, &records);
         Ok(())
     }
 }
@@ -689,46 +569,6 @@ mod platform_impl {
         })
     }
 
-    pub fn list(root: &FlareRoot) -> Vec<String> {
-        let _ = root;
-        let result = with_env(|env, context| {
-            let class = app_class(env, context)?;
-            let value = env
-                .call_static_method(
-                    &class,
-                    "listInstalled",
-                    "(Landroid/content/Context;)Ljava/lang/String;",
-                    &[JValue::Object(context)],
-                )?
-                .l()?;
-            let java_string = JString::from(value);
-            let text: String = env.get_string(&java_string)?.into();
-            Ok(text)
-        });
-        match result {
-            Ok(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
-    }
-
-    pub fn uninstall(root: &FlareRoot, app: &str) -> Result<(), FsError> {
-        let _ = root;
-        let app_id = app.to_string();
-        with_env(|env, context| {
-            let class = app_class(env, context)?;
-            let app_java = env.new_string(&app_id)?;
-            env.call_static_method(
-                &class,
-                "uninstall",
-                "(Landroid/content/Context;Ljava/lang/String;)V",
-                &[
-                    JValue::Object(context),
-                    JValue::Object(&JObject::from(app_java)),
-                ],
-            )?;
-            Ok(())
-        })
-    }
 }
 
 #[cfg(not(any(windows, target_os = "android")))]
@@ -743,17 +583,6 @@ mod platform_impl {
         ))
     }
 
-    pub fn list(_root: &FlareRoot) -> Vec<String> {
-        Vec::new()
-    }
-
-    pub fn uninstall(_root: &FlareRoot, _app: &str) -> Result<(), FsError> {
-        Err(FsError::new(
-            "ENOSYS",
-            "shortcuts are not supported on this platform",
-            None,
-        ))
-    }
 }
 
 #[cfg(windows)]
@@ -794,14 +623,6 @@ pub async fn flare_apps_list(state: State<'_, FlareRoot>) -> Result<Vec<AppSumma
 }
 
 #[tauri::command]
-pub async fn flare_shortcuts_list(state: State<'_, FlareRoot>) -> Result<Vec<String>, FsError> {
-    let root = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || platform_impl::list(&root))
-        .await
-        .map_err(|err| FsError::new("EIO", err.to_string(), None))
-}
-
-#[tauri::command]
 pub async fn flare_shortcuts_install(
     state: State<'_, FlareRoot>,
     app: String,
@@ -810,20 +631,6 @@ pub async fn flare_shortcuts_install(
     tauri::async_runtime::spawn_blocking(move || {
         let info = app_info(&root, &app)?;
         platform_impl::install(&root, &info)
-    })
-    .await
-    .map_err(|err| FsError::new("EIO", err.to_string(), None))?
-}
-
-#[tauri::command]
-pub async fn flare_shortcuts_uninstall(
-    state: State<'_, FlareRoot>,
-    app: String,
-) -> Result<(), FsError> {
-    let root = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        validate_app_id(&app)?;
-        platform_impl::uninstall(&root, &app)
     })
     .await
     .map_err(|err| FsError::new("EIO", err.to_string(), None))?
@@ -853,29 +660,21 @@ mod tests {
     }
 
     #[test]
-    fn install_list_uninstall_shortcut() {
+    fn install_shortcut() {
         let root = setup_temp_root("win");
         let info = app_info(&root, "demo").unwrap();
         assert_eq!(info.name, "Flare Shortcut Test");
         assert_eq!(info.icon_file.as_deref(), Some("icon.svg"));
 
         platform_impl::install(&root, &info).unwrap();
-        let installed = platform_impl::list(&root);
-        assert_eq!(installed, vec!["demo".to_string()]);
-
-        let desktop = platform_impl_desktop_path(&root);
+        let desktop = platform_impl::desktop_dir().join("Flare Shortcut Test.lnk");
+        let start_menu = platform_impl::start_menu_dir().join("Flare Shortcut Test.lnk");
         assert!(desktop.exists());
+        assert!(start_menu.exists());
 
-        platform_impl::uninstall(&root, "demo").unwrap();
-        assert!(platform_impl::list(&root).is_empty());
-        assert!(!desktop.exists());
-
+        let _ = std::fs::remove_file(&desktop);
+        let _ = std::fs::remove_file(&start_menu);
         let _ = std::fs::remove_dir_all(&root.root);
-    }
-
-    fn platform_impl_desktop_path(root: &FlareRoot) -> PathBuf {
-        let records = load_index(root);
-        PathBuf::from(&records[0].paths[0])
     }
 
     #[test]

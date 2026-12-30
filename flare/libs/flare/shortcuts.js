@@ -14,21 +14,10 @@ export const shortcuts = {
         return invoke('flare_apps_list');
     },
 
-    /** Lists the app ids that currently have an installed shortcut. */
-    async list() {
-        return invoke('flare_shortcuts_list');
-    },
-
     /** Installs a shortcut for the given app id. */
     async install(app) {
         assertApp(app);
         return invoke('flare_shortcuts_install', { app });
-    },
-
-    /** Removes the shortcut for the given app id. */
-    async uninstall(app) {
-        assertApp(app);
-        return invoke('flare_shortcuts_uninstall', { app });
     }
 };
 

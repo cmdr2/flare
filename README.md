@@ -47,7 +47,7 @@ npm run build
 - Deep links: `flare://apps/carbon/` (or shorthand `flare://carbon/`).
 - Every `flare://` launch, in-app `flare://` link, or `window.open` opens a **new independent window**; launching an app multiple times creates multiple windows.
 - A single running process handles all windows; subsequent launches are forwarded by `tauri-plugin-single-instance`.
-- Launching with no URL opens the **Flare** app (`/apps/flare/`), which lists apps and manages shortcuts.
+- Launching with no URL opens the **Flare** app (`/apps/flare/`), which lists apps and adds shortcuts.
 
 ## Android
 
@@ -70,10 +70,10 @@ On first launch without All Files Access, a built-in permission page opens `Sett
 
 The Flare app (`/apps/flare/`) installs apps as launchers:
 
-- **Windows:** creates `.lnk` shortcuts on the Desktop and in the Start Menu pointing at `flare.exe` with argument `flare://apps/<app>/`, using an `.ico` generated from the app's icon. An index of installed shortcuts lives in `/home/.flare/shortcuts.json`.
-- **Android:** publishes a `ShortcutManager` dynamic shortcut and requests a home screen pin (API 26+); installed state is read back from dynamic + pinned shortcuts.
+- **Windows:** creates `.lnk` shortcuts on the Desktop and in the Start Menu pointing at `flare.exe` with argument `flare://apps/<app>/`, using an `.ico` generated from the app's icon.
+- **Android:** publishes a `ShortcutManager` dynamic shortcut and requests a home screen pin (API 26+).
 - Optional app metadata comes from `/apps/<app>/app.json` (`name`, `description`, `icon`); otherwise the folder name and `icon.svg`/`icon.png` are used.
-- Commands: `flare_apps_list`, `flare_shortcuts_list`, `flare_shortcuts_install`, `flare_shortcuts_uninstall`, with helpers in `/libs/flare/shortcuts.js`.
+- Commands: `flare_apps_list`, `flare_shortcuts_install`, with helpers in `/libs/flare/shortcuts.js`.
 
 ## File System API
 
@@ -121,8 +121,8 @@ Feature modules:
   `subscribe(fn)`. Streams accelerometer / rotation-vector / step-detector
   samples plus screen on/off, user-present, activity resume/pause and power
   state, each tagged with sensor and callback timestamps.
-- `shortcuts.js` — app listing and launcher shortcuts: `apps()`, `list()`,
-  `install(app)`, `uninstall(app)`.
+- `shortcuts.js` — app listing and launcher shortcuts: `apps()`,
+  `install(app)`.
 - `fetch.js` — Web Fetch compatible cross-origin proxy; apps opt in with
   `installFetchProxy()`.
 - `fs.js` — Node `fs/promises` compatible file system API (see above).

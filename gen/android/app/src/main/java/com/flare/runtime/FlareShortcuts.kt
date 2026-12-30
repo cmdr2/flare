@@ -15,28 +15,6 @@ object FlareShortcuts {
     private const val PREFIX = "flare:"
 
     @JvmStatic
-    fun listInstalled(context: Context): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return "[]"
-        }
-        val manager = context.getSystemService(Context.SHORTCUT_SERVICE) as ShortcutManager
-        val ids = LinkedHashSet<String>()
-        for (shortcut in manager.dynamicShortcuts) {
-            if (shortcut.id.startsWith(PREFIX)) {
-                ids.add(shortcut.id.removePrefix(PREFIX))
-            }
-        }
-        for (shortcut in manager.pinnedShortcuts) {
-            if (shortcut.id.startsWith(PREFIX)) {
-                ids.add(shortcut.id.removePrefix(PREFIX))
-            }
-        }
-        return ids.joinToString(prefix = "[", postfix = "]", separator = ",") { id ->
-            "\"" + id.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-        }
-    }
-
-    @JvmStatic
     fun install(context: Context, appId: String, name: String, iconPng: ByteArray?): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return false
@@ -72,27 +50,6 @@ object FlareShortcuts {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return manager.requestPinShortcut(info, callback.intentSender)
-    }
-
-    @JvmStatic
-    fun uninstall(context: Context, appId: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return
-        }
-        val manager = context.getSystemService(Context.SHORTCUT_SERVICE) as ShortcutManager
-        val id = PREFIX + appId
-        try {
-            manager.removeDynamicShortcuts(listOf(id))
-        } catch (_: Exception) {
-        }
-        try {
-            manager.removeLongLivedShortcuts(listOf(id))
-        } catch (_: Exception) {
-        }
-        try {
-            manager.disableShortcuts(listOf(id))
-        } catch (_: Exception) {
-        }
     }
 }
 

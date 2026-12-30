@@ -7,7 +7,7 @@
     "prebuild": "node scripts/clean.mjs",
     "build": "tauri build",
     "preandroid:build": "node scripts/clean.mjs",
-    "android:build": "tauri android build --target aarch64 armv7",
+    "android:build": "tauri android build --target aarch64",
     "check": "cargo check --release --target-dir target/check",
     "sweep": "node scripts/clean.mjs --sweep",
     "clean": "node scripts/clean.mjs --all"
