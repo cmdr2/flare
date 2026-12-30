@@ -679,7 +679,15 @@ async function listUnmergedPaths() {
 }
 
 async function getIndexEntries() {
-    const bytes = await readBytes('/home/.git/index');
+    let bytes;
+    try {
+        bytes = await readBytes('/home/.git/index');
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return [];
+        }
+        throw error;
+    }
     return parseIndexEntries(bytes);
 }
 
