@@ -329,6 +329,16 @@ function render() {
     const actions = document.createElement('div');
     actions.className = 'app-actions';
 
+    const openButton = document.createElement('button');
+    openButton.type = 'button';
+    openButton.className = 'app-button primary';
+    openButton.textContent = 'Open';
+    openButton.addEventListener('click', () => {
+      // Navigate this window in place instead of spawning a new one.
+      window.location.assign('/apps/' + encodeURIComponent(app.id) + '/');
+    });
+    actions.appendChild(openButton);
+
     const isInstalled = installed.has(app.id) || pendingApps.has(app.id);
     const shortcutButton = document.createElement('button');
     shortcutButton.type = 'button';
