@@ -5,6 +5,8 @@ mod http;
 mod platform;
 mod sensors;
 mod shortcuts;
+#[cfg(desktop)]
+mod window_sizes;
 
 use fs::{FlareRoot, FsError};
 use std::borrow::Cow;
@@ -24,6 +26,8 @@ static OPEN_LOCK: Mutex<()> = Mutex::new(());
 const HELPER_SCRIPT: &str = include_str!("window_helper.js");
 const PERMISSION_PAGE: &str = include_str!("permission_page.html");
 const DEFAULT_APP_URL: &str = "flare://apps/flare/";
+const DEFAULT_WINDOW_WIDTH: f64 = 1100.0;
+const DEFAULT_WINDOW_HEIGHT: f64 = 760.0;
 const FALLBACK_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 #[cfg(target_os = "android")]
 const PERMISSION_URL: &str = "http://flare.localhost/_flare/permission";
@@ -105,11 +109,37 @@ fn create_flare_window(
         }
     }
 
+    // Key used to remember the window size: the focus route (app id / permission
+    // page), falling back to the URL path for anything else.
+    let size_key = route
+        .clone()
+        .unwrap_or_else(|| match &url {
+            WebviewUrl::External(parsed) => format!("path:{}", parsed.path()),
+            _ => "default".to_string(),
+        });
+
+    #[cfg(desktop)]
+    let saved_size = app.state::<window_sizes::WindowSizes>().get(&size_key);
+    #[cfg(desktop)]
+    let (initial_width, initial_height) = match saved_size {
+        Some(size) => (size.width, size.height),
+        None => (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+    };
+    #[cfg(not(desktop))]
+    let (initial_width, initial_height) = (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, &label, url)
         .title(&title)
-        .inner_size(1100.0, 760.0)
+        .inner_size(initial_width, initial_height)
         .initialization_script(HELPER_SCRIPT);
+
+    #[cfg(desktop)]
+    if let Some(size) = saved_size {
+        if size.maximized {
+            builder = builder.maximized(true);
+        }
+    }
 
     #[cfg(desktop)]
     if let Some(info) = &app_info {
@@ -165,6 +195,11 @@ fn create_flare_window(
     #[cfg(windows)]
     if let Some(info) = &app_info {
         shortcuts::apply_window_identity(&window, info);
+    }
+    #[cfg(desktop)]
+    {
+        let sizes = app.state::<window_sizes::WindowSizes>().inner().clone();
+        window_sizes::track_window(&window, &sizes, &size_key);
     }
     let _ = window;
 
@@ -619,6 +654,9 @@ pub fn run() {
 
             let root = app.state::<FlareRoot>().inner().clone();
             platform::seed_runtime_files(&root);
+
+            #[cfg(desktop)]
+            app.manage(window_sizes::WindowSizes::load(&handle));
 
             #[cfg(not(target_os = "android"))]
             {
