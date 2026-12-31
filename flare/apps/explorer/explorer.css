@@ -667,9 +667,85 @@ button {
 }
 
 .content-view[data-view="list"] .content-item {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   min-height: 32px;
+}
+
+.content-list-header {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px 4px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--section-divider);
+}
+
+.content-list-spacer {
+  width: 26px;
+}
+
+.content-list-heading {
+  min-width: 0;
+}
+
+.content-list-heading:last-child {
+  justify-self: end;
+}
+
+.content-list-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.content-list-sort:hover {
+  background: rgba(15, 108, 189, 0.08);
+  color: var(--accent);
+}
+
+.content-list-sort.is-active {
+  color: var(--accent);
+}
+
+.content-list-sort-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.content-list-sort-icon {
+  font-size: 0.72rem;
+  opacity: 0.7;
+}
+
+.content-list-sort.is-active .content-list-sort-icon {
+  opacity: 1;
+}
+
+.content-item-date {
+  display: none;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.content-view[data-view="list"] .content-item-date {
+  display: block;
+  text-align: right;
 }
 
 .content-item-meta {
@@ -1160,7 +1236,24 @@ button {
   }
 
   .content-view[data-view="list"] .content-item {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .content-list-header {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    padding: 0 7px 4px;
+  }
+
+  .content-list-spacer {
+    width: 24px;
+  }
+
+  .content-list-sort {
+    font-size: 0.72rem;
+  }
+
+  .content-item-date {
+    font-size: 0.72rem;
   }
 
   .modal-card,

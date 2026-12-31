@@ -15,6 +15,8 @@ const state = {
   currentFolder: '/',
   currentFolderEntry: null,
   currentView: loadStoredView(),
+  sortKey: loadStoredSortKey(),
+  sortDirection: loadStoredSortDirection(),
   currentEntries: [],
   lastTouchTreeTapPath: '',
   lastTouchTreeTapAt: 0,
@@ -49,6 +51,11 @@ let backTrapArmed = false;
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
   timeStyle: 'short'
+});
+const listDateFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric'
 });
 
 const FILE_ICON_NAMES = {
@@ -425,6 +432,9 @@ async function renderContent() {
   }
 
   if (state.currentEntries.length === 0) {
+    if (state.currentView === 'list') {
+      elements.contentView.append(createListHeader());
+    }
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.innerHTML = '<div><strong>This folder is empty.</strong><br>Create a file or folder to get started.</div>';
@@ -433,10 +443,87 @@ async function renderContent() {
   }
 
   const fragment = document.createDocumentFragment();
-  for (const entry of state.currentEntries) {
+  if (state.currentView === 'list') {
+    fragment.append(createListHeader());
+  }
+  const entries = state.currentView === 'list' ? sortEntries(state.currentEntries) : state.currentEntries;
+  for (const entry of entries) {
     fragment.append(createEntryButton(entry));
   }
   elements.contentView.append(fragment);
+}
+
+function createListHeader() {
+  const header = document.createElement('div');
+  header.className = 'content-list-header';
+  header.setAttribute('role', 'row');
+
+  const spacer = document.createElement('span');
+  spacer.className = 'content-list-spacer';
+  spacer.setAttribute('aria-hidden', 'true');
+
+  header.append(
+    spacer,
+    createListHeaderCell('name', 'Name', 'Sort by name'),
+    createListHeaderCell('date', 'Date modified', 'Sort by date modified')
+  );
+  return header;
+}
+
+function createListHeaderCell(key, label, description) {
+  const isActive = state.sortKey === key;
+  const directionLabel = state.sortDirection === 'asc' ? 'ascending' : 'descending';
+  const cell = document.createElement('div');
+  cell.className = 'content-list-heading';
+  cell.setAttribute('role', 'columnheader');
+  cell.setAttribute('aria-sort', isActive ? directionLabel : 'none');
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'content-list-sort' + (isActive ? ' is-active' : '');
+  button.title = isActive ? label + ' (' + directionLabel + ')' : description;
+  button.setAttribute('aria-label', isActive ? description + ', currently ' + directionLabel : description);
+  button.addEventListener('click', () => setSortKey(key));
+
+  const text = document.createElement('span');
+  text.className = 'content-list-sort-label';
+  text.textContent = label;
+
+  const icon = createFaIcon(isActive ? (state.sortDirection === 'asc' ? 'fa-chevron-up' : 'fa-chevron-down') : 'fa-sort');
+  icon.classList.add('content-list-sort-icon');
+
+  button.append(text, icon);
+  cell.append(button);
+  return cell;
+}
+
+function setSortKey(key) {
+  if (state.sortKey === key) {
+    state.sortDirection = state.sortDirection === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.sortKey = key;
+    state.sortDirection = key === 'date' ? 'desc' : 'asc';
+  }
+  persistSort();
+  void renderContent();
+}
+
+function sortEntries(entries) {
+  const direction = state.sortDirection === 'desc' ? -1 : 1;
+  return [...entries].sort((left, right) => {
+    if (left.type !== right.type) {
+      return left.type === 'directory' ? -1 : 1;
+    }
+
+    const comparison = state.sortKey === 'date'
+      ? (Number(left.mtimeMs) || 0) - (Number(right.mtimeMs) || 0)
+      : left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
+    if (comparison !== 0) {
+      return comparison * direction;
+    }
+
+    return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }) || left.path.localeCompare(right.path);
+  });
 }
 
 function createEntryButton(entry) {
@@ -456,6 +543,11 @@ function createEntryButton(entry) {
   name.className = 'content-item-name';
   name.textContent = entry.name;
 
+  const date = document.createElement('span');
+  date.className = 'content-item-date';
+  date.textContent = formatListDate(entry.mtimeMs);
+  date.title = formatDateTime(entry.mtimeMs);
+
   meta.append(name);
 
   if (entry.path !== '/') {
@@ -465,7 +557,7 @@ function createEntryButton(entry) {
     bindFolderDropTarget(button, () => entry.path);
   }
 
-  button.append(icon, meta);
+  button.append(icon, meta, date);
   return button;
 }
 
@@ -1149,6 +1241,10 @@ function formatDateTime(value) {
   return Number.isFinite(value) ? dateTimeFormatter.format(new Date(value)) : 'Date unavailable';
 }
 
+function formatListDate(value) {
+  return Number.isFinite(value) ? listDateFormatter.format(new Date(value)) : '—';
+}
+
 function formatEntryMetadata(entry) {
   if (!entry) {
     return 'No selection';
@@ -1210,6 +1306,24 @@ function isDirectoryPath(path) {
 function loadStoredView() {
   const view = window.localStorage.getItem('flare-explorer-view');
   return ['grid', 'list', 'tree'].includes(view) ? view : 'grid';
+}
+
+function loadStoredSortKey() {
+  const key = window.localStorage.getItem('flare-explorer-sort-key');
+  return key === 'date' ? 'date' : 'name';
+}
+
+function loadStoredSortDirection() {
+  const direction = window.localStorage.getItem('flare-explorer-sort-direction');
+  if (direction === 'asc' || direction === 'desc') {
+    return direction;
+  }
+  return loadStoredSortKey() === 'date' ? 'desc' : 'asc';
+}
+
+function persistSort() {
+  window.localStorage.setItem('flare-explorer-sort-key', state.sortKey);
+  window.localStorage.setItem('flare-explorer-sort-direction', state.sortDirection);
 }
 
 function getTopLevelPaths(paths) {
@@ -1671,7 +1785,7 @@ function handleBackgroundClick(event) {
     return;
   }
 
-  if (event.target.closest('.content-item, .tree-node, .tree-toggle')) {
+  if (event.target.closest('.content-item, .tree-node, .tree-toggle, .content-list-sort')) {
     return;
   }
 
