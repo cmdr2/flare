@@ -55,7 +55,9 @@ const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 const listDateFormatter = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
-  day: 'numeric'
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit'
 });
 
 const FILE_ICON_NAMES = {
