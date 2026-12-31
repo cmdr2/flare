@@ -549,26 +549,32 @@ function markDirty() {
     showActionLink(null);
 }
 
+const MUTATION_METHODS = [
+    'writeFile',
+    'appendFile',
+    'unlink',
+    'rename',
+    'cp',
+    'copyFile',
+    'mkdir',
+    'rmdir',
+    'rm',
+    'chmod'
+];
+
 function patchLightningFs() {
     patchFsInstance(sharedFs);
-    wrapMutation(FlareFS.prototype, 'writeFile');
-    wrapMutation(FlareFS.prototype, 'unlink');
-    wrapMutation(FlareFS.prototype, 'mkdir');
-    wrapMutation(FlareFS.prototype, 'rmdir');
-    wrapMutation(FlareFS.prototype, 'rename');
+    for (const methodName of MUTATION_METHODS) {
+        wrapMutation(FlareFS.prototype, methodName);
+    }
 }
 
 function patchFsInstance(fs) {
-    wrapMutation(fs, 'writeFile');
-    wrapMutation(fs, 'unlink');
-    wrapMutation(fs, 'mkdir');
-    wrapMutation(fs, 'rmdir');
-    wrapMutation(fs, 'rename');
-    wrapMutation(fs?.promises, 'writeFile');
-    wrapMutation(fs?.promises, 'unlink');
-    wrapMutation(fs?.promises, 'mkdir');
-    wrapMutation(fs?.promises, 'rmdir');
-    wrapMutation(fs?.promises, 'rename');
+    for (const target of [fs, fs?.promises]) {
+        for (const methodName of MUTATION_METHODS) {
+            wrapMutation(target, methodName);
+        }
+    }
 }
 
 function wrapMutation(target, methodName) {
@@ -620,7 +626,7 @@ function shouldTrackDirtyPath(path) {
 }
 
 function getMutationPaths(methodName, args) {
-    if (methodName === 'rename') {
+    if (methodName === 'rename' || methodName === 'cp' || methodName === 'copyFile') {
         return [args[0], args[1]];
     }
     return [args[0]];
