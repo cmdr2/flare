@@ -1,0 +1,127 @@
+body {
+    font-family: monospace;
+    font-size: 11pt;
+    background: #181a1b;
+    color: rgb(232, 230, 227);
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+}
+
+article {
+    margin: 0;
+    padding: 15pt 4pt 15pt 8pt;
+    border-top: 1px dashed rgb(90, 88, 88);
+}
+
+article a {
+    text-decoration: underline;
+}
+
+table, th, td {
+    border: 1px solid rgb(90, 88, 88);
+    border-collapse: collapse;
+}
+th, td {
+    padding: 2pt 4pt;
+}
+p {
+    margin-top: 15pt;
+    padding: 0;
+}
+code {
+    font-family: monospace;
+    font-size: 12pt;
+    background: #252729;
+    border-radius: 4pt;
+    padding: 2pt 4pt;
+}
+.codeblock {
+    display: block;
+    overflow-x: auto;
+}
+.header {
+    margin-bottom: 6pt;
+}
+a {
+    text-decoration: none;
+    color: rgb(232, 230, 227);
+}
+nav {
+    padding: 8pt;
+    padding-bottom: 4pt;
+}
+#posts {
+    flex: 1;
+    overflow-y: auto;
+}
+#editorWrapper {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 8pt;
+}
+#editor {
+    flex: 1;
+    background: #181a1b;
+    color: rgb(232, 230, 227);
+    font-size: 12pt;
+    padding: 8pt;
+    border: 1px solid #6c7275;
+    border-radius: 6pt;
+    resize: none;
+}
+#createPostBtn {
+    padding: 12pt;
+    width: 100%;
+    background: #373c3f;
+    color: #d7d7d7;
+    font-family: monospace;
+    font-size: 16pt;
+    border: 1px solid #6c7275;
+    border-radius: 6pt;
+}
+#createPostBtn:active {
+    background: #4a5053;
+}
+#newPostFloatingLink {
+    position: fixed;
+    right: 20pt;
+    bottom: 20pt;
+    background: grey;
+    padding: 15pt;
+    text-decoration: none;
+    color: rgb(232, 230, 227);
+    font-weight: bold;
+    border-radius: 10pt;
+    opacity: 0.8;
+}
+#newPostFloatingLink:hover {
+    background: rgb(167, 167, 167);
+    color: rgb(255, 255, 255);
+    opacity: 0.95;
+}
+#dates {
+    list-style-type: none;
+    padding-left: 8pt;
+}
+
+/* Mobile adjustments */
+@media (max-width: 768px) {
+    body {
+        font-size: 12pt;
+    }
+    nav {
+        font-size: 13pt;
+        padding: 8pt;
+    }
+    #editor {
+        font-size: 12pt;
+    }
+    #createPostBtn {
+        font-size: 18pt;
+        padding: 14pt;
+    }
+}
