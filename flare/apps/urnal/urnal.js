@@ -32,10 +32,48 @@ window.addEventListener('hashchange', () => {
 
 if (document.readyState === 'loading') {
   window.addEventListener('DOMContentLoaded', () => {
-    void handleRouteChange();
+    void init();
   }, { once: true });
 } else {
-  void handleRouteChange();
+  void init();
+}
+
+function isNotFound(error) {
+  if (!error) {
+    return false;
+  }
+  if (error.code === 'ENOENT') {
+    return true;
+  }
+  return /no such file|not found/i.test(String(error.message || ''));
+}
+
+async function ensureJournalDirs() {
+  for (const dir of Object.values(POSTS_DIR)) {
+    let exists = false;
+    try {
+      const stats = await fs.promises.stat(dir);
+      exists = stats.isDirectory();
+    } catch (error) {
+      if (!isNotFound(error)) {
+        console.warn('urnal: could not stat ' + dir, error);
+      }
+    }
+    if (exists) {
+      continue;
+    }
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+    } catch (error) {
+      // Never block the app on folder creation (e.g. read-only FS).
+      console.warn('urnal: could not create ' + dir, error);
+    }
+  }
+}
+
+async function init() {
+  await ensureJournalDirs();
+  await handleRouteChange();
 }
 
 function parseRoute() {
@@ -120,8 +158,12 @@ function describeError(error) {
   return error.message || String(error);
 }
 
+function contentRoot() {
+  return document.getElementById('urnalContent') || document.body;
+}
+
 function renderMessage(message) {
-  document.body.textContent = message;
+  contentRoot().textContent = message;
 }
 
 function normalizeNewlines(text) {
@@ -149,7 +191,15 @@ async function renderIndex(route, token) {
     return;
   }
 
-  const names = await fs.promises.readdir(POSTS_DIR[blogId]);
+  let names;
+  try {
+    names = await fs.promises.readdir(POSTS_DIR[blogId]);
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error;
+    }
+    names = [];
+  }
   if (token !== renderToken) {
     return;
   }
@@ -184,7 +234,11 @@ async function renderIndex(route, token) {
   }
   content += '\n</div>';
 
-  document.body.innerHTML = buildNav()
+  if (years.length === 0) {
+    content += '\n<p>No posts yet.</p>';
+  }
+
+  contentRoot().innerHTML = buildNav()
     + '\n' + content
     + '\n<a href="#/new"><div id="newPostFloatingLink">[+]</div></a>';
 }
@@ -230,7 +284,7 @@ async function renderMonth(route, token) {
     return `<article>${content}</article>`;
   });
 
-  document.body.innerHTML = buildNav()
+  contentRoot().innerHTML = buildNav()
     + '\n<div id="posts">\n'
     + renderedPosts.join('\n\n')
     + '\n</div>\n'
@@ -255,9 +309,9 @@ function renderEditor(_route, token) {
     return;
   }
 
-  document.body.innerHTML = buildNav()
+  contentRoot().innerHTML = buildNav()
     + `
-<form id="editorWrapper" method="post" action="/new">
+<form id="editorWrapper">
     <div>
         Blog:
         <select name="blog_id">
@@ -325,7 +379,7 @@ async function submitPost(form, editor) {
       content = '\n\n--\n' + content;
     }
 
-    await fs.promises.mkdir(dirPath, { recursive: true });
+    await ensureJournalDirs();
     if (exists) {
       await fs.promises.appendFile(filePath, content, { encoding: 'utf8' });
     } else {

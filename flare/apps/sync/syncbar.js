@@ -44,6 +44,9 @@ let actionLink = null;
 let isSyncing = false;
 let reloadAfterCheck = false;
 let localDirty = false;
+let dirtyEpoch = 0;
+let checkDirtyEpoch = 0;
+let lastRecheckEpoch = -1;
 let currentStatusKey = 'checking';
 let syncStatusBreakdown = null;
 let currentConflictFiles = [];
@@ -368,6 +371,8 @@ async function refreshStatus() {
             return;
         }
 
+        checkDirtyEpoch = dirtyEpoch;
+
         if (!isSyncing) {
             setStatus('checking');
         }
@@ -475,6 +480,20 @@ function handleSyncStatus(payload) {
         return;
     }
 
+    // `localDirty` is only an optimistic hint set by fs mutations while a
+    // check is running. Once a check has completed, trust git unless a
+    // mutation landed while the check itself was in flight.
+    const dirtyDuringCheck = localDirty && dirtyEpoch !== checkDirtyEpoch;
+    if (localDirty && !dirtyDuringCheck) {
+        localDirty = false;
+    }
+
+    if (status === 'up-to-date' && dirtyDuringCheck && lastRecheckEpoch !== dirtyEpoch) {
+        lastRecheckEpoch = dirtyEpoch;
+        void refreshStatus();
+        return;
+    }
+
     if (localDirty) {
         setStatus('needs-sync');
         setSyncEnabled(true);
@@ -517,6 +536,7 @@ function handleSyncStatus(payload) {
 
 function markDirty() {
     localDirty = true;
+    dirtyEpoch += 1;
     reloadAfterCheck = false;
     if (currentStatusKey === 'conflict') {
         setSyncEnabled(!isSyncing);

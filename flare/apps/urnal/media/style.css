@@ -1,3 +1,6 @@
+:root {
+    --syncbar-offset: 50px;
+}
 body {
     font-family: monospace;
     font-size: 11pt;
@@ -8,6 +11,14 @@ body {
     display: flex;
     flex-direction: column;
     min-height: 100vh;
+}
+#urnalContent {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-top: var(--syncbar-offset);
+    box-sizing: border-box;
 }
 
 article {
