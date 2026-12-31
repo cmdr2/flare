@@ -620,9 +620,24 @@ button {
 }
 
 .content-view[data-view="list"] {
+  --list-columns: 26px minmax(0, 1fr) 176px 72px;
+  display: block;
+  overflow: hidden;
+  padding: 0;
+}
+
+.content-list-scroll {
+  height: 100%;
+  padding: 8px;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.content-list-grid {
   display: grid;
   gap: 3px;
   align-content: start;
+  min-width: 560px;
 }
 
 .content-view[data-view="tree"] {
@@ -667,14 +682,14 @@ button {
 }
 
 .content-view[data-view="list"] .content-item {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--list-columns);
   align-items: center;
   min-height: 32px;
 }
 
 .content-list-header {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: var(--list-columns);
   align-items: center;
   gap: 4px;
   padding: 0 7px 4px;
@@ -690,8 +705,24 @@ button {
   min-width: 0;
 }
 
-.content-list-heading:last-child {
-  justify-self: end;
+.content-list-heading--numeric {
+  text-align: right;
+}
+
+.content-list-heading--numeric .content-list-sort {
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.content-list-heading-label {
+  display: block;
+  padding: 2px 4px;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .content-list-sort {
@@ -735,15 +766,19 @@ button {
   opacity: 1;
 }
 
-.content-item-date {
+.content-item-date,
+.content-item-size {
   display: none;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.content-view[data-view="list"] .content-item-date {
+.content-view[data-view="list"] .content-item-date,
+.content-view[data-view="list"] .content-item-size {
   display: block;
   text-align: right;
 }
@@ -1235,24 +1270,25 @@ button {
     font-size: 0.72rem;
   }
 
-  .content-view[data-view="list"] .content-item {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+  .content-view[data-view="list"] {
+    --list-columns: 24px minmax(0, 1fr) 168px 72px;
   }
 
-  .content-list-header {
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    padding: 0 7px 4px;
+  .content-list-grid {
+    min-width: 520px;
   }
 
   .content-list-spacer {
     width: 24px;
   }
 
-  .content-list-sort {
+  .content-list-sort,
+  .content-list-heading-label {
     font-size: 0.72rem;
   }
 
-  .content-item-date {
+  .content-item-date,
+  .content-item-size {
     font-size: 0.72rem;
   }
 

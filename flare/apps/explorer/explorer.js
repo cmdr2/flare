@@ -434,9 +434,6 @@ async function renderContent() {
   }
 
   if (state.currentEntries.length === 0) {
-    if (state.currentView === 'list') {
-      elements.contentView.append(createListHeader());
-    }
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.innerHTML = '<div><strong>This folder is empty.</strong><br>Create a file or folder to get started.</div>';
@@ -444,12 +441,22 @@ async function renderContent() {
     return;
   }
 
-  const fragment = document.createDocumentFragment();
   if (state.currentView === 'list') {
-    fragment.append(createListHeader());
+    const scroller = document.createElement('div');
+    scroller.className = 'content-list-scroll';
+    const grid = document.createElement('div');
+    grid.className = 'content-list-grid';
+    grid.append(createListHeader());
+    for (const entry of sortEntries(state.currentEntries)) {
+      grid.append(createEntryButton(entry));
+    }
+    scroller.append(grid);
+    elements.contentView.append(scroller);
+    return;
   }
-  const entries = state.currentView === 'list' ? sortEntries(state.currentEntries) : state.currentEntries;
-  for (const entry of entries) {
+
+  const fragment = document.createDocumentFragment();
+  for (const entry of state.currentEntries) {
     fragment.append(createEntryButton(entry));
   }
   elements.contentView.append(fragment);
@@ -467,16 +474,30 @@ function createListHeader() {
   header.append(
     spacer,
     createListHeaderCell('name', 'Name', 'Sort by name'),
-    createListHeaderCell('date', 'Date modified', 'Sort by date modified')
+    createListHeaderCell('date', 'Date modified', 'Sort by date modified', { numeric: true }),
+    createListHeaderLabel('Size')
   );
   return header;
 }
 
-function createListHeaderCell(key, label, description) {
+function createListHeaderLabel(label) {
+  const cell = document.createElement('div');
+  cell.className = 'content-list-heading content-list-heading--numeric';
+  cell.setAttribute('role', 'columnheader');
+
+  const text = document.createElement('span');
+  text.className = 'content-list-heading-label';
+  text.textContent = label;
+
+  cell.append(text);
+  return cell;
+}
+
+function createListHeaderCell(key, label, description, { numeric = false } = {}) {
   const isActive = state.sortKey === key;
   const directionLabel = state.sortDirection === 'asc' ? 'ascending' : 'descending';
   const cell = document.createElement('div');
-  cell.className = 'content-list-heading';
+  cell.className = 'content-list-heading' + (numeric ? ' content-list-heading--numeric' : '');
   cell.setAttribute('role', 'columnheader');
   cell.setAttribute('aria-sort', isActive ? directionLabel : 'none');
 
@@ -550,6 +571,10 @@ function createEntryButton(entry) {
   date.textContent = formatListDate(entry.mtimeMs);
   date.title = formatDateTime(entry.mtimeMs);
 
+  const size = document.createElement('span');
+  size.className = 'content-item-size';
+  size.textContent = formatListSize(entry);
+
   meta.append(name);
 
   if (entry.path !== '/') {
@@ -559,7 +584,7 @@ function createEntryButton(entry) {
     bindFolderDropTarget(button, () => entry.path);
   }
 
-  button.append(icon, meta, date);
+  button.append(icon, meta, date, size);
   return button;
 }
 
@@ -1245,6 +1270,10 @@ function formatDateTime(value) {
 
 function formatListDate(value) {
   return Number.isFinite(value) ? listDateFormatter.format(new Date(value)) : '—';
+}
+
+function formatListSize(entry) {
+  return entry.type === 'directory' ? '—' : formatSize(entry.size);
 }
 
 function formatEntryMetadata(entry) {
