@@ -107,10 +107,10 @@ function parseRoute() {
   const params = new URLSearchParams(queryString);
 
   if (segments.length === 0) {
-    return { view: 'index', params };
-  }
-  if (segments.length === 1 && segments[0] === 'new') {
     return { view: 'editor', params };
+  }
+  if (segments.length === 1 && segments[0] === 'posts') {
+    return { view: 'index', params };
   }
   if (segments.length === 3 && segments[0] === 'p') {
     return { view: 'month', year: segments[1], month: segments[2], params };
@@ -171,7 +171,7 @@ function normalizeNewlines(text) {
 }
 
 function buildIndexLink(blogId) {
-  return `#/?blog_id=${encodeURIComponent(blogId)}`;
+  return `#/posts?blog_id=${encodeURIComponent(blogId)}`;
 }
 
 function buildMonthLink(blogId, year, month) {
@@ -240,7 +240,7 @@ async function renderIndex(route, token) {
 
   contentRoot().innerHTML = buildNav()
     + '\n' + content
-    + '\n<a href="#/new"><div id="newPostFloatingLink">[+]</div></a>';
+    + '\n<a href="#/"><div id="newPostFloatingLink">[+]</div></a>';
 }
 
 async function readPosts(filePath) {
@@ -288,7 +288,7 @@ async function renderMonth(route, token) {
     + '\n<div id="posts">\n'
     + renderedPosts.join('\n\n')
     + '\n</div>\n'
-    + '<a href="#/new"><div id="newPostFloatingLink">[+]</div></a>\n'
+    + '<a href="#/"><div id="newPostFloatingLink">[+]</div></a>\n'
     + '<a id="footer">&nbsp;</a>';
 
   if (scrollToFooterAfterRender) {
