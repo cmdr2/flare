@@ -247,6 +247,21 @@ fn parse_flare_target(app: &AppHandle, raw: &str) -> Result<Url, String> {
     Ok(internal)
 }
 
+/// Returns the `flare://` URL forwarded by a secondary instance, if any.
+///
+/// Mirrors `tauri-plugin-deep-link`: the URL counts only when it is the single
+/// argument after the executable path, so `argv[0]` and any extra flags are ignored.
+#[cfg(windows)]
+fn forwarded_deep_link(argv: &[String]) -> Option<String> {
+    let mut args = argv.iter().skip(1);
+    let arg = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    let url = Url::parse(arg.trim()).ok()?;
+    (url.scheme() == "flare").then(|| arg.clone())
+}
+
 /// Key used to focus an existing window for app URLs and the permission page.
 fn route_for_url(url: &Url) -> Option<String> {
     let path = url.path();
@@ -579,9 +594,19 @@ pub fn run() {
 
     #[cfg(windows)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {
-            // With the `deep-link` feature enabled, forwarded URLs are delivered
-            // to the deep-link plugin first, which opens a new window via on_open_url.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // With the `deep-link` feature enabled, a forwarded `flare://` URL is
+            // delivered to the deep-link plugin first, which opens a new window
+            // via on_open_url. A bare `flare.exe` launch forwards no URL at all,
+            // so open the default Flare window just like a cold start does.
+            if forwarded_deep_link(&argv).is_none() {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = open_default_app_window(&app) {
+                        eprintln!("[flare] failed to open default window: {err}");
+                    }
+                });
+            }
         }));
     }
 
