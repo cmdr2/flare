@@ -39,7 +39,6 @@ const git = globalThis.git;
 const gitHttp = globalThis.GitHttp;
 const appList = document.getElementById('app-list');
 const statusBar = document.getElementById('status-bar');
-const refreshButton = document.getElementById('refresh-button');
 const updateButton = document.getElementById('update-apps-button');
 
 const REPO_DIR = '/sys/flare';
@@ -388,9 +387,6 @@ async function load() {
   render();
 }
 
-refreshButton.addEventListener('click', () => {
-  void load();
-});
 updateButton.addEventListener('click', () => {
   void updateApps();
 });
