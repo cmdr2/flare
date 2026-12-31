@@ -81,9 +81,9 @@ main {
 }
 
 #clock-run {
-    flex: 1 1 0;
-    /* Keep enough room for the lap header, a few rows and the controls even
-       when the settings panel is expanded (it scrolls internally). */
+    /* Grow to fill the tab when there are few laps, but never shrink below
+       the lap rows: with many laps the tab scrolls instead of the lap list. */
+    flex: 1 0 auto;
     min-height: 220px;
     min-height: clamp(190px, 34dvh, 250px);
 }
@@ -148,15 +148,13 @@ main {
 
 .laps-section {
     margin-top: 18px;
-    flex: 1 1 0;
-    min-height: 44px;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
     background: var(--panel);
     border-radius: var(--radius) var(--radius) 0 0;
     border: 1px solid var(--hairline);
     border-bottom: none;
-    overflow: hidden;
 }
 .laps-header,
 .lap-row {
@@ -182,11 +180,7 @@ main {
     list-style: none;
     margin: 0;
     padding: 0;
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
+    flex: none;
 }
 .lap-row {
     border-bottom: 1px solid var(--hairline);

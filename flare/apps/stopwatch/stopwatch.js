@@ -368,9 +368,9 @@ function recordLap(allowCalibrate = true) {
     });
     if (calibration && calibration.applied) state.telemetry?.flush();
 
-    // Newest lap goes at the bottom, and keep it scrolled into view.
+    // Newest lap goes at the bottom, and keep it visible in the scrolled tab.
     els.lapsList.insertAdjacentHTML("beforeend", lapRowHTML(lastIndex, stats[lastIndex]));
-    els.lapsList.scrollTop = els.lapsList.scrollHeight;
+    els.lapsList.lastElementChild?.scrollIntoView({ block: "nearest" });
     return stats[lastIndex];
 }
 
