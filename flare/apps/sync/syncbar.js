@@ -13,6 +13,18 @@ const FONT_AWESOME_STYLES = [
     '/libs/fontawesome/css/solid.min.css'
 ];
 const GIT_DIR_PREFIX = '/home/.git';
+const MUTATION_METHODS = [
+    'writeFile',
+    'appendFile',
+    'unlink',
+    'rename',
+    'cp',
+    'copyFile',
+    'mkdir',
+    'rmdir',
+    'rm',
+    'chmod'
+];
 
 const STATUS_META = {
     checking: { label: 'Checking..', icon: 'fa-arrows-rotate', tone: 'pending', spin: true },
@@ -548,19 +560,6 @@ function markDirty() {
     setSyncEnabled(!isSyncing);
     showActionLink(null);
 }
-
-const MUTATION_METHODS = [
-    'writeFile',
-    'appendFile',
-    'unlink',
-    'rename',
-    'cp',
-    'copyFile',
-    'mkdir',
-    'rmdir',
-    'rm',
-    'chmod'
-];
 
 function patchLightningFs() {
     patchFsInstance(sharedFs);
